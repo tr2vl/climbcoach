@@ -7,7 +7,7 @@ import { RUBRIC_VERSION } from '../../shared/rubric-text.js';
 import { hero } from '../../shared/catalog.js';
 import { swapInputs } from '../../shared/meta.js';
 import { habitBrief, recheckBrief } from '../../shared/training.js';
-import { uploadProblem } from '../../shared/upload.js';
+import { canShrink, UPLOAD_LIMIT_BYTES, uploadProblem } from '../../shared/upload.js';
 import { GeminiEngine } from '../gemini/engine.js';
 import { nextReset } from '../gemini/quota.js';
 import { FREE_TIER_MODELS } from '../gemini/router.js';
@@ -21,8 +21,8 @@ export const BEST_MODEL = 'gemini-4-hydrogen';
 
 export class AnalysisCenter {
   /** @param {object} options.meta  the OverFast cache (kits and win rates); optional */
-  constructor({ db, folder, keys, state, settings, meta = null, scanHUD = null, afterReport = () => {}, notify = () => {}, makeEngine = (options) => new GeminiEngine(options) }) {
-    Object.assign(this, { db, keys, state, settings, meta, scanHUD, afterReport, notify, makeEngine });
+  constructor({ db, folder, keys, state, settings, meta = null, scanHUD = null, shrinkVideo = null, afterReport = () => {}, notify = () => {}, makeEngine = (options) => new GeminiEngine(options) }) {
+    Object.assign(this, { db, keys, state, settings, meta, scanHUD, shrinkVideo, afterReport, notify, makeEngine });
     this.folder = folder ?? null;
     this.queueFile = folder ? path.join(folder, 'analysis-queue.json') : null;
     this.queue = this.queueFile ? readJSON(this.queueFile, []) : [];
@@ -124,8 +124,13 @@ export class AnalysisCenter {
     const match = this.db.match(matchID);
     if (!match?.video) throw new Error('Attach a video or record the match first.');
     if (!fs.existsSync(match.video.path)) throw new Error('The video file was moved or deleted. Locate it in the Video panel.');
-    const problem = this.db.reusableUpload(matchID) ? null : uploadProblem({ path: match.video.path, sizeBytes: fs.statSync(match.video.path).size });
+    const reusable = this.db.reusableUpload(matchID);
+    const sizeBytes = fs.statSync(match.video.path).size;
+    // Over Gemini's 2 GB limit: an MP4 or MOV is made smaller on this PC first; anything else can't go.
+    const shrink = !reusable && sizeBytes > UPLOAD_LIMIT_BYTES && canShrink(match.video.path);
+    const problem = reusable ? null : uploadProblem({ path: match.video.path, sizeBytes });
     if (problem) throw new Error(problem);
+    if (shrink && !this.shrinkVideo) throw new Error('Gemini takes videos up to 2 GB, and this one is bigger.');
     const bestOnly = this.bestOnly && !allowFallback;
     const left = this.requestsLeft();
     if (bestOnly && left != null && left < this.#requestsStillNeeded(matchID, mode)) {
@@ -136,7 +141,7 @@ export class AnalysisCenter {
     const settings = this.settings.get();
     const context = this.#context(match, settings.profile);
     const controller = new AbortController();
-    const job = { startedAt: new Date().toISOString(), progress: { step: 'readingHUD', fraction: 0 }, controller };
+    const job = { startedAt: new Date().toISOString(), progress: { step: shrink ? 'shrinking' : 'readingHUD', fraction: 0 }, controller };
     this.jobs.set(matchID, job);
     this.#changed();
     const models = bestOnly ? [BEST_MODEL] : FREE_TIER_MODELS;
@@ -147,6 +152,10 @@ export class AnalysisCenter {
     const progress = (value) => { job.progress = value; this.#changed(); };
     (async () => {
       try {
+        if (shrink) {
+          const smaller = await this.shrinkVideo(match.video, (fraction) => progress({ step: 'shrinking', fraction }), controller.signal);
+          this.db.replaceVideoFile(matchID, smaller);
+        }
         if (this.scanHUD) {
           const hints = await this.scanHUD(match, (fraction) => progress({ step: 'readingHUD', fraction }), controller.signal);
           if (hints) this.db.replaceHUDEvents(matchID, hints);
@@ -156,7 +165,7 @@ export class AnalysisCenter {
         context.hudDeaths = hudDeaths(this.db.match(matchID).events ?? []);
         if (this.meta) context.heroKits = await this.meta.kitsFor(match.heroKeys ?? []).catch(() => ({}));
         const outcome = await runPipeline({
-          engine, mode, context, video: match.video.path, remote: this.db.reusableUpload(matchID), hints: this.db.ocrHints(matchID),
+          engine, mode, context, video: this.db.match(matchID).video.path, remote: this.db.reusableUpload(matchID), hints: this.db.ocrHints(matchID),
           scoreboardImage: scoreboard, progress, signal: controller.signal, onUploaded: (remote) => this.db.keepUpload(matchID, remote),
           maxParts: this.state.videoPartLimit?.() ?? undefined,
         });

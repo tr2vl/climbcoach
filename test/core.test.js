@@ -582,10 +582,49 @@ test('a retry after Gemini was too busy reads the HUD and uploads only once', as
   }
 });
 
+test('a recording over 2 GB is made smaller on this PC before the upload', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-shrink-'));
+  const video = path.join(folder, 'ClimbCoach 2026-11-28 19-02.mp4');
+  // A sparse 3.2 GB file: no disk space used.
+  fs.closeSync(fs.openSync(video, 'w'));
+  fs.truncateSync(video, Math.round(3.2 * 1024 ** 3));
+  try {
+    const uploaded = [];
+    const steps = [];
+    const engine = {
+      async upload(file) { uploaded.push(file); return { name: 'files/s', uri: 'https://x/files/s', mimeType: 'video/mp4', state: 'ACTIVE' }; },
+      async delete() {},
+      async generate() { throw new GeminiError('overloaded'); },
+    };
+    const db = new Database(null);
+    const match = db.addMatch({ playedAt: '2026-11-28T19:00:00Z', role: 'damage', heroKeys: ['soldier-76'], mapKey: 'hollywood',
+      video: { source: 'liveCapture', isAppOwned: true, path: video, durationSeconds: 3100, width: 2560, height: 1440, sizeBytes: 3.2 * 1024 ** 3 } });
+    const smaller = path.join(folder, 'smaller.mp4');
+    const center = new AnalysisCenter({ db, folder, keys: { read: () => 'k' }, state: new GeminiState(null),
+      settings: { get: () => ({ profile: { inGameName: 'Rookie' }, prefs: {} }) }, makeEngine: () => engine,
+      shrinkVideo: async (v, progress) => { progress(0.5); fs.writeFileSync(smaller, 'small'); return { path: smaller, sizeBytes: 5, width: 1920, height: 1080, isAppOwned: true }; } });
+    const original = center.notify;
+    center.notify = (status) => { const step = center.jobs.get(match.id)?.progress.step; if (step && steps.at(-1) !== step) steps.push(step); original(status); };
+    assert.deepEqual(center.start(match.id), { started: true });
+    for (let i = 0; i < 200 && center.jobs.size; i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(steps[0], 'shrinking');
+    assert.deepEqual(uploaded, [smaller]);
+    const after = db.match(match.id).video;
+    assert.deepEqual([after.path, after.width, after.height, after.durationSeconds], [smaller, 1920, 1080, 3100]);
+    // Without a shrinker (or for formats it can't read) the reason comes before anything starts.
+    const plain = new AnalysisCenter({ db, folder, keys: { read: () => 'k' }, state: new GeminiState(null), settings: { get: () => ({ profile: {}, prefs: {} }) } });
+    db.match(match.id).video.path = video;
+    db.match(match.id).video.remoteFileURI = null;
+    assert.throws(() => plain.start(match.id), /up to 2 GB/);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('videos Gemini can\'t take are named before uploading, and failed uploads say why', async () => {
   const { uploadProblem, UPLOAD_LIMIT_BYTES } = await import('../src/shared/upload.js');
   assert.match(uploadProblem({ path: 'C:\\Videos\\2026-11-28 19-02-11.mkv', sizeBytes: 900e6 }), /can't read \.mkv.*Remux Recordings/);
-  assert.match(uploadProblem({ path: 'match.mp4', sizeBytes: UPLOAD_LIMIT_BYTES + 1 }), /up to 2 GB; this one is 2\.0 GB/);
+  assert.match(uploadProblem({ path: 'match.avi', sizeBytes: UPLOAD_LIMIT_BYTES + 1 }), /up to 2 GB; this one is 2\.0 GB/);
   assert.equal(uploadProblem({ path: 'match.mp4', sizeBytes: 900e6 }), null);
   assert.equal(uploadProblem({ path: 'match.webm', sizeBytes: 900e6 }), null);
   assert.match(new GeminiError('fileProcessingFailed', { name: 'files/a', reason: 'Video codec not supported' }).message, /Google says: "Video codec not supported"/);

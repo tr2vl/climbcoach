@@ -165,6 +165,14 @@ export class Database {
     this.changed();
   }
 
+  /** The match's video was made smaller for Gemini: a new file (or the same path, rewritten) with a new size and picture. */
+  replaceVideoFile(matchId, file) {
+    const video = this.match(matchId)?.video;
+    if (!video) return;
+    Object.assign(video, file, { remoteFileURI: null, remoteName: null, remoteMimeType: null, remoteExpiresAt: null });
+    this.changed();
+  }
+
   /** Keeps the Gemini upload as soon as it is done, so trying the report again after a failure doesn't upload again. */
   keepUpload(matchId, remote) {
     const video = this.match(matchId)?.video;

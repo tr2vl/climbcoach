@@ -137,6 +137,7 @@ export function killerPicker(app, run, death) {
 
 export function analysisLine(progress) {
   switch (progress?.step) {
+    case 'shrinking': return ['The video is over Gemini\'s 2 GB limit, so I\'m making it smaller on this PC first.', `Making the video smaller for Gemini (${Math.round((progress.fraction ?? 0) * 100)} %)…`];
     case 'readingHUD': return [`Reading your HUD: deaths, kill feed and the end screen.`, `Reading the HUD on this PC (${Math.round((progress.fraction ?? 0) * 100)} %)…`];
     case 'uploading': return ['Getting the video ready to watch.', `Uploading the video to Gemini${progress.fraction != null ? ` (${Math.round(progress.fraction * 100)} %)` : ''}…`];
     case 'scouting': return ['Watching your match. Mapping fights and deaths…', 'Mapping fights and deaths…'];

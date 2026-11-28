@@ -10,6 +10,7 @@ import { GeminiState } from './gemini/quota.js';
 import { KeyVault, testKey } from './keys.js';
 import { Clips } from './clips.js';
 import { HudScanner } from './hudscan.js';
+import { Shrinker } from './shrink.js';
 import { Learn } from './learn.js';
 import { Meta } from './meta.js';
 import { Playstyles } from './playstyle.js';
@@ -29,6 +30,9 @@ protocol.registerSchemesAsPrivileged([
   // corsEnabled + the header below let the window read frames of its own videos (HUD scan, clips).
   { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } },
 ]);
+
+// Development runs can keep their data apart (on a Mac the Mac app's folder has the same name).
+if (process.env.CLIMBCOACH_DATA) app.setPath('userData', process.env.CLIMBCOACH_DATA);
 
 const services = {};
 let window = null;
@@ -106,6 +110,15 @@ function createWindow() {
         const hints = await services.hudScan.scan({ id: 'smoke', video: { path: process.env.CLIMBCOACH_SMOKE_SCAN, durationSeconds: Number(process.env.CLIMBCOACH_SMOKE_SECONDS) } }, () => {});
         console.log('SCAN', JSON.stringify({ hints, reads, seconds: (Date.now() - started) / 1000 }));
       }
+      if (process.env.CLIMBCOACH_SMOKE_SHRINK) {
+        // Makes a video smaller through the window (WebCodecs): checks decoding, scaling, encoding and the file.
+        const started = Date.now();
+        let shown = 0;
+        const result = await services.shrinker.shrink(process.env.CLIMBCOACH_SMOKE_SHRINK, process.env.CLIMBCOACH_SMOKE_SHRINK_OUT, {
+          progress: (fraction) => { if (fraction - shown >= 0.25) { shown = fraction; console.log('SHRINK progress', fraction.toFixed(2)); } },
+        }).catch((error) => ({ error: error.message }));
+        console.log('SHRINK', JSON.stringify({ ...result, seconds: (Date.now() - started) / 1000 }));
+      }
       const result = await window.webContents.executeJavaScript(process.env.CLIMBCOACH_SMOKE_JS ??
         'JSON.stringify({ bridge: typeof window.climb, onboarding: Boolean(document.querySelector(".onboarding")), screen: document.querySelector(".screen-header h1")?.textContent })');
       console.log('SMOKE', result);
@@ -182,6 +195,9 @@ function registerIPC() {
   handle('clips:done', () => applyRetention(db, settings.get().prefs?.keepRecordings ?? 20));
   handle('scan:frame', (id, frame) => services.hudScan.frame(id, frame));
   handle('scan:done', (id, error) => services.hudScan.done(id, error));
+  handle('shrink:read', (id) => services.shrinker.read(id));
+  handle('shrink:write', (id, payload) => services.shrinker.write(id, payload));
+  handle('shrink:done', (id, error) => services.shrinker.done(id, error));
   handle('matches:pickVideo', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Pick a match video', properties: ['openFile'],
       filters: [{ name: 'Videos', extensions: ['mp4', 'webm', 'mov', 'mkv'] }] });
@@ -270,8 +286,11 @@ app.whenReady().then(() => {
   services.ocr = new OcrWorker();
   // Imported videos get their HUD read before the report, like on the Mac (live recordings while you play).
   services.hudScan = new HudScanner({ ocr: services.ocr, send, folder: path.join(paths.screenshots, 'scans'), settings, mediaURL });
+  // Videos over Gemini's 2 GB limit are made smaller in the window first (WebCodecs, nothing to install).
+  services.shrinker = new Shrinker({ send });
   services.analysis = new AnalysisCenter({ db, folder, keys, state, settings, meta: services.meta, notify: (status) => send('analysis:changed', status), afterReport,
-    scanHUD: (match, progress, signal) => services.hudScan.scan(match, progress, signal) });
+    scanHUD: (match, progress, signal) => services.hudScan.scan(match, progress, signal),
+    shrinkVideo: (video, progress, signal) => services.shrinker.forVideo(video, { videosFolder: paths.videos, progress, signal }) });
   services.clips = new Clips(paths.clips);
   services.recorder = new Recorder({ paths, db, settings, analysis: services.analysis, ocr: services.ocr, notify: (status) => send('recording:changed', status) });
   // The window's capture request gets the game window you picked, with the PC's sound when you want it.

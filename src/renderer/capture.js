@@ -3,9 +3,13 @@
 // kill-feed corner enlarged. Also reads the HUD of imported videos (seeking through them second by second)
 // and cuts the death and habit clips by replaying a recording. Runs in the real app only.
 import { KILL_FEED_REGION } from '../shared/hud.js';
+import { transcode } from './transcode.js';
 
 const TYPES = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.640028,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
 const pickType = () => TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
+// Asks for 4 Mbps (about 1.8 GB an hour). Chromium's H.264 recorder doesn't always keep to it (on a Mac it ignored it
+// in testing), so a recording that still ends up over Gemini's 2 GB limit is made smaller before its upload (shrink.js).
+const RECORD = { videoBitsPerSecond: 4_000_000, audioBitsPerSecond: 128_000 };
 const FULL = { x: 0, y: 0, w: 1, h: 1 };
 // The top of the screen, where your death screens are; the whole frame near the end for the end banner.
 const DEATH_BAND = { x: 0, y: 0, w: 1, h: 0.2 };
@@ -53,7 +57,7 @@ export function captureController(climb) {
     const mimeType = pickType();
     // A keyframe every 2 s: each 2-second piece of the file then starts on one, so the recording can be
     // cut to the match afterwards without re-encoding (trim.js).
-    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000, audioBitsPerSecond: 160_000, videoKeyFrameIntervalDuration: 2000 });
+    const recorder = new MediaRecorder(stream, { mimeType, ...RECORD, videoKeyFrameIntervalDuration: 2000 });
     const track = stream.getVideoTracks()[0];
     const { width = 0, height = 0 } = track.getSettings();
     await climb.recording.begin({ extension: mimeType.includes('mp4') ? 'mp4' : 'webm', width, height });
@@ -136,6 +140,17 @@ export function captureController(climb) {
   }
 
   climb.scan?.onJob((job) => scan(job));
+
+  // ---------- Making a video smaller for Gemini ----------
+
+  climb.shrink?.onJob(async (job) => {
+    try {
+      await transcode(job, { read: climb.shrink.read, write: climb.shrink.write });
+      await climb.shrink.done(job.id, null);
+    } catch (error) {
+      await climb.shrink.done(job.id, error?.message ?? String(error));
+    }
+  });
 
   // ---------- Clips ----------
 

@@ -14,6 +14,7 @@ import { ReportValidator } from './validator.js';
 import { hero as heroCatalog } from '../../shared/catalog.js';
 
 export const PROGRESS_LABELS = {
+  shrinking: (fraction) => `Making the video smaller for Gemini (${Math.round(fraction * 100)} %)…`,
   readingHUD: (fraction) => `Reading the HUD on this PC (${Math.round(fraction * 100)} %)…`,
   uploading: (fraction) => (fraction != null ? `Uploading the video to Gemini (${Math.round(fraction * 100)} %)…` : 'Uploading the video to Gemini…'),
   scouting: () => 'Mapping fights and deaths…',

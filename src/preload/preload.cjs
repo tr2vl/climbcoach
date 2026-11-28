@@ -1,7 +1,9 @@
 // The only bridge between the window and the rest of the app. The page gets exactly these calls.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const call = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
+// Errors reach the page without Electron's "Error invoking remote method '…': Error: " in front of the message.
+const plain = (error) => new Error(String(error?.message ?? error).replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, ''));
+const call = (channel) => (...args) => ipcRenderer.invoke(channel, ...args).catch((error) => { throw plain(error); });
 const listen = (channel) => (callback) => {
   const handler = (_event, payload) => callback(payload);
   ipcRenderer.on(channel, handler);
@@ -36,4 +38,5 @@ contextBridge.exposeInMainWorld('climb', {
   },
   clips: { save: call('clips:save'), done: call('clips:done'), onJobs: listen('clips:jobs') },
   scan: { frame: call('scan:frame'), done: call('scan:done'), onJob: listen('scan:job') },
+  shrink: { read: call('shrink:read'), write: call('shrink:write'), done: call('shrink:done'), onJob: listen('shrink:job') },
 });

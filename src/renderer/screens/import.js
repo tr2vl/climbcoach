@@ -1,6 +1,6 @@
 // Import: a match from a video file you already have (console captures, clips you recorded yourself).
 import { formatTimestamp } from '../../shared/rubric.js';
-import { uploadProblem } from '../../shared/upload.js';
+import { uploadNote, uploadProblem } from '../../shared/upload.js';
 import { button, h, panel, screen, sectionTitle } from '../ui.js';
 import { matchForm } from './reports.js';
 
@@ -40,6 +40,7 @@ export function importScreen(app) {
     app.refresh();
   };
   const problem = ui.file ? uploadProblem({ path: ui.file.path, sizeBytes: ui.file.sizeBytes }) : null;
+  const note = ui.file ? uploadNote({ path: ui.file.path, sizeBytes: ui.file.sizeBytes }) : null;
   const save = async () => {
     const { replayCode, playedAt, ...rest } = draft;
     const match = await app.climb.matches.add({
@@ -59,6 +60,7 @@ export function importScreen(app) {
         button('Pick another', pick))
         : null,
     problem ? h('div', { style: { color: 'var(--warning)' } }, problem) : null,
+    note ? h('div', { class: 'muted' }, note) : null,
     ui.file ? null
         : h('div', { class: 'row' }, button('Pick a video file', pick, { kind: 'accent' }), h('span', { class: 'caption' }, 'A whole match, ideally 1080p, with the end screen and your Tab scoreboard in it.'))),
     panel({}, sectionTitle('Match'),
