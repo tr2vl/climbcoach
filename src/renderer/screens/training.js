@@ -1,7 +1,7 @@
 // Training: the one habit you train, your own moments of it, your warm-up and your drills.
 import { categoryAverages, summaries } from '../../shared/progress.js';
 import { CATEGORIES, categoryName, formatTimestamp } from '../../shared/rubric.js';
-import { activeHabit, habitHistory, habitMatches, habitProgressText, habitReel, HABIT, learnedTitles, rankStruggles, struggleSamples, WARM_UPS } from '../../shared/training.js';
+import { activeHabit, habitHistory, habitMatches, habitProgressText, habitReel, HABIT, learnedTitles, rankStruggles, RECHECK, slippedHabits, struggleSamples, WARM_UPS } from '../../shared/training.js';
 import { coachAvatar, coachSays } from '../coach.js';
 import { emptyState } from '../components.js';
 import { button, h, icon, panel, screen, sectionTitle } from '../ui.js';
@@ -18,6 +18,17 @@ export function trainingScreen(app) {
     habitPanel(app), reelPanel(app), warmUpPanel(app), drillsPanel(app));
 }
 
+/** A learned habit that slipped in its last rechecks: suggest training it again (port of the Mac's Training panel). */
+function slippedPanel(app, habit) {
+  return slippedHabits(app.data.habits, app.data.matches).map((item) => {
+    const rates = item.rechecks.slice(-RECHECK.slipsBeforeSuggesting).map((m) => `${Math.round((m.result.done / m.result.total) * 100)} %`);
+    const reason = `It slipped in its last ${rates.length} rechecks (${rates.join(', ')}), below the 70 % goal.`;
+    return h('div', { class: 'row top', style: { gap: '10px', color: 'var(--warning)' } }, icon('alert', 16),
+      h('span', { class: 'grow' }, `${item.habit.title}: ${reason}`),
+      h('button', { class: 'btn', disabled: item.habit.title === habit?.title, onclick: () => app.climb.training.reactivate(item.habit.id) }, 'Train it again'));
+  });
+}
+
 function habitPanel(app) {
   const habit = activeHabit(app.data.habits);
   const struggles = rankStruggles(struggleSamples(app.data.matches), app.learn.mistakes?.patterns ?? [], learnedTitles(app.data.habits));
@@ -30,7 +41,8 @@ function habitPanel(app) {
   if (!habit) {
     return panel({ accent: 'var(--orange)' }, sectionTitle('Your habit', picker),
       coachSays('idle', 70, h('div', {}, struggles.length ? 'No habit yet. Pick one above, or wait: I pick the costliest one at the next launch or report.'
-        : 'Once 2 of your matches have reports, I\'ll pick the habit that costs you the most.')));
+        : 'Once 2 of your matches have reports, I\'ll pick the habit that costs you the most.')),
+      slippedPanel(app, null));
   }
   const checked = habitMatches(habit.id, app.data.matches);
   return panel({ accent: 'var(--orange)' }, sectionTitle('Your habit', picker),
@@ -44,6 +56,7 @@ function habitPanel(app) {
       h('div', { class: 'overline' }, 'Drill for your next session'),
       h('ol', { class: 'steps-list' }, habit.drill.map((s) => h('li', {}, h('span', {}, s)))),
       h('div', { class: 'row muted', style: { gap: '6px', fontSize: '13px' } }, icon('flame', 14), h('span', {}, `Warm-up for it: ${WARM_UPS[habit.category]}`))) : null,
+    slippedPanel(app, habit),
     learned.length ? [h('div', { class: 'overline' }, 'Learned'),
       learned.map((l) => h('div', { class: 'row', style: { gap: '6px', color: 'var(--success)' } }, icon('check', 16), h('span', {}, `${l.title} · ${new Date(l.endedAt).toLocaleDateString()}`)))] : null);
 }

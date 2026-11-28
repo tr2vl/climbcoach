@@ -1,7 +1,7 @@
 // Learn: YouTube guides for your common mistakes and your heroes, studied by Gemini against your own reports.
 // (Port of YouTubeClient, StudyService, StudyContext, StudyPlan, MistakeMiner, LearnStore and LearnCenter.)
 import path from 'node:path';
-import { heroName, rankText, roleName } from '../shared/catalog.js';
+import { HEROES, heroName, rankText, roleName } from '../shared/catalog.js';
 import { deathsOf, findingsOf, latestCompletedRun, matchTitle } from '../shared/match.js';
 import { categoryAverages, summaries, WINDOW } from '../shared/progress.js';
 import { bannedPhrases, CATEGORIES, categoryName, formatTimestamp, parseTimestamp } from '../shared/rubric.js';
@@ -10,6 +10,7 @@ import { makeRequest, part } from './gemini/request.js';
 import { STUDY_MODELS } from './gemini/router.js';
 import { decodeAnswer } from './analysis/schemas.js';
 import { readJSON, writeJSON } from './jsonfile.js';
+import { quotaDay } from './gemini/quota.js';
 
 // ---------- YouTube ----------
 
@@ -77,7 +78,8 @@ export const watchURL = (id, seconds) => `https://www.youtube.com/watch?v=${id}$
 // ---------- What the study coach knows about you ----------
 
 export const SEARCH_TERMS = { aim: 'aim crosshair placement', movement: 'movement', positioning: 'positioning', engagement: 'when to engage',
-  targetPriority: 'target priority', cooldowns: 'cooldown usage', ultEconomy: 'ultimate usage', gameSense: 'game sense', deathQuality: 'how to die less', heroMechanics: 'advanced tips' };
+  targetPriority: 'target priority', cooldowns: 'cooldown usage', ultEconomy: 'ultimate usage', gameSense: 'game sense', deathQuality: 'how to die less', heroMechanics: 'advanced tips',
+  objectivePlay: 'playing the objective overtime' };
 
 export function studyContext(matches, profile) {
   const averages = categoryAverages(summaries(matches));
@@ -338,11 +340,43 @@ export function pickVideo(results, details, studied) {
 
 const API_DATA_LIFETIME = 30 * 86_400_000;
 
+// ---------- Guides for a report (port of ReportGuides) ----------
+
+/** YouTube's free daily quota, what one search with its video details costs, and how long a search is reused. */
+export const GUIDES = { dailyUnits: 10_000, searchUnits: 101, repeatWindow: 7 * 86_400_000 };
+const normalizedQuery = (query) => String(query).toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+
+/** At most 2 searches for a report: the top mistake's category with your hero and rank, and the hero the swap coach suggests. */
+export function reportSearches({ runID, topCategory, heroKey, rank, swapHero, now = new Date() }) {
+  const searches = [];
+  if (topCategory && heroKey) {
+    const tier = rank?.tier ? ` ${rank.tier.charAt(0).toUpperCase()}${rank.tier.slice(1)}` : '';
+    searches.push({ runID, query: `${heroName(heroKey)} ${SEARCH_TERMS[topCategory]}${tier} Overwatch guide`, reason: `${categoryName(topCategory)} on ${heroName(heroKey)}`,
+      category: topCategory, heroKey, queuedAt: now.toISOString() });
+  }
+  if (swapHero) {
+    searches.push({ runID, query: `${heroName(swapHero)} guide Overwatch`, reason: `${heroName(swapHero)}, the hero the coach suggests swapping to`,
+      category: null, heroKey: swapHero, queuedAt: now.toISOString() });
+  }
+  return searches.slice(0, 2);
+}
+
+/** The moment of the guide to watch: the first insight in the category it was searched for, else the first one. */
+export function guideMoment(insights, category) {
+  const ordered = insights.map((i) => ({ time: parseTimestamp(i.timestamp), category: i.category })).filter((i) => i.time != null);
+  return (ordered.find((i) => i.category === category) ?? ordered[0])?.time ?? null;
+}
+
 export class Learn {
   constructor({ db, folder, keys, state, settings, notify = () => {}, makeEngine = (o) => new GeminiEngine(o), makeYouTube = (k) => new YouTubeClient(k) }) {
     Object.assign(this, { db, keys, state, settings, notify, makeEngine, makeYouTube });
     this.file = folder ? path.join(folder, 'learn-state.json') : null;
     this.data = { mistakes: null, lastRun: null, topicDates: {}, ...(this.file ? readJSON(this.file, {}) : {}) };
+    // Searches queued after reports, searches already made (a repeat within a week reuses its guide), YouTube units
+    // spent today and the guides linked to reports.
+    this.guidesFile = folder ? path.join(folder, 'report-guides.json') : null;
+    this.guideState = { queue: [], searches: {}, quotaDay: '', unitsToday: 0, guides: {}, ...(this.guidesFile ? readJSON(this.guidesFile, {}) : {}) };
+    this.studyingForReport = false;
     this.status = { kind: 'idle' };
     this.results = [];
     this.studying = new Set();
@@ -360,7 +394,99 @@ export class Learn {
 
   view() {
     return { mistakes: this.data.mistakes, status: this.status, results: this.results, studying: [...this.studying], lastRun: this.data.lastRun,
-      topicDates: this.data.topicDates, findingMistakes: this.findingMistakes };
+      topicDates: this.data.topicDates, findingMistakes: this.findingMistakes, guides: this.guideState.guides };
+  }
+
+  #saveGuides() {
+    if (this.guidesFile) writeJSON(this.guidesFile, this.guideState);
+    this.#changed();
+  }
+
+  /** Quota units left on the YouTube day (Pacific time, when YouTube's quota resets). */
+  unitsLeft(now = new Date()) {
+    return GUIDES.dailyUnits - (this.guideState.quotaDay === quotaDay(now) ? this.guideState.unitsToday : 0);
+  }
+
+  #spend(units, now) {
+    const day = quotaDay(now);
+    if (this.guideState.quotaDay !== day) Object.assign(this.guideState, { quotaDay: day, unitsToday: 0 });
+    this.guideState.unitsToday += units;
+  }
+
+  #finish(search, guide, searched, now) {
+    const g = this.guideState;
+    g.queue = g.queue.filter((q) => !(q.runID === search.runID && q.query === search.query));
+    if (searched) g.searches[normalizedQuery(search.query)] = { at: now.toISOString(), guide };
+    if (guide) {
+      const list = g.guides[search.runID] ?? [];
+      if (!list.some((x) => x.videoID === guide.videoID)) list.push(guide);
+      g.guides[search.runID] = list;
+    }
+    g.searches = Object.fromEntries(Object.entries(g.searches).filter(([, s]) => now - new Date(s.at) < 30 * 86_400_000));
+    this.#saveGuides();
+  }
+
+  /**
+   * After a report: queues at most 2 searches (the top mistake's category with your hero and rank, and the hero the
+   * swap coach suggests) and works through the queue. Only while automatic studying is on and both keys are set.
+   */
+  async queueAfterReport(matchID, now = new Date()) {
+    const match = this.db.match(matchID);
+    const run = match && !match.isReference ? latestCompletedRun(match) : null;
+    if (!run || !this.#prefs().enabled) return;
+    const top = findingsOf(run).filter((f) => f.topRank > 0 && !f.isDisputed).sort((a, b) => a.topRank - b.topRank)[0]?.category ?? null;
+    const swap = run.swap?.verdict === 'swap' ? HEROES.find((h) => h.name === run.swap.hero)?.key ?? null : null;
+    const profile = this.settings.get().profile;
+    const rank = match.rank ?? profile.roles?.find((r) => r.role === match.role)?.rank ?? null;
+    for (const search of reportSearches({ runID: run.id, topCategory: top, heroKey: match.heroKeys?.[0] ?? null, rank, swapHero: swap, now })) {
+      if (!this.guideState.queue.some((q) => q.runID === search.runID && q.query === search.query)) this.guideState.queue.push(search);
+    }
+    this.#saveGuides();
+    await this.processReportQueue(now);
+  }
+
+  /**
+   * Works through the queued searches: a search made in the last week reuses its guide; otherwise one YouTube search
+   * (101 quota units with the video details), the usual study request on a flash model, and the moment to watch is
+   * linked to the report. Stops when the quota is spent or a request fails; the rest waits.
+   */
+  async processReportQueue(now = new Date()) {
+    const youtubeKey = this.keys.read('youtube');
+    const engine = this.#engine();
+    if (this.studyingForReport || this.status.kind === 'searching' || this.status.kind === 'studying' || this.state.accountRefusedRecently() || !youtubeKey || !engine) return;
+    this.studyingForReport = true;
+    try {
+      const context = studyContext(this.db.data.matches, this.settings.get().profile);
+      const studied = new Set(this.db.data.learnVideos.map((v) => v.youtubeID));
+      for (const search of [...this.guideState.queue]) {
+        const cached = this.guideState.searches[normalizedQuery(search.query)];
+        if (cached && now - new Date(cached.at) < GUIDES.repeatWindow) {
+          this.#finish(search, cached.guide ? { ...cached.guide, reason: search.reason } : null, false, now);
+          continue;
+        }
+        if (this.unitsLeft(now) < GUIDES.searchUnits) return;
+        try {
+          const youtube = this.makeYouTube(youtubeKey);
+          const results = await youtube.search(search.query);
+          const details = await youtube.details(results.map((v) => v.id)).catch(() => ({}));
+          this.#spend(GUIDES.searchUnits, now);
+          const video = pickVideo(results, details, studied);
+          if (!video) { this.#finish(search, null, true, now); continue; }
+          const topic = search.category ? { kind: 'weakness', category: search.category, heroKey: search.heroKey } : { kind: 'hero', heroKey: search.heroKey };
+          const { insights } = await studyVideo(engine, video, context, topic, null, now);
+          this.#remember(video, search.category, search.heroKey, insights, now);
+          studied.add(video.id);
+          const moment = guideMoment(insights, search.category);
+          this.#finish(search, moment != null ? { videoID: video.id, title: video.title, timestamp: moment, reason: search.reason } : null, true, now);
+        } catch (error) {
+          if (/quota is used up/.test(error.message)) this.#spend(GUIDES.dailyUnits, now);
+          this.#saveGuides();
+          return;
+        }
+      }
+    } finally {
+      this.studyingForReport = false;
+    }
   }
 
   get patterns() {

@@ -103,7 +103,7 @@ export class Database {
   // ---------- Reports ----------
 
   /** Stores a finished report (port of AnalysisStore.save). */
-  saveReport(matchId, outcome, { mode, startedAt, profile, habitID = null, promptVersion }) {
+  saveReport(matchId, outcome, { mode, startedAt, profile, habitID = null, recheckID = null, promptVersion }) {
     const match = this.match(matchId);
     const report = outcome.report;
     const hints = (match.events ?? []).filter((e) => e.source === 'ocr');
@@ -113,17 +113,27 @@ export class Database {
       inputTokens: outcome.usage.input, outputTokens: outcome.usage.output, overallScore: report.overallScore,
       summary: report.summary, drillTitle: report.drill.title, drillSteps: report.drill.steps,
       validationIssues: outcome.issues.map((i) => i.message),
+      matchStory: report.matchStory ?? null, swap: report.swap ?? null,
       scores: report.categories.map((c) => ({ category: c.category, score: c.score, confidence: c.confidence, rationale: c.rationale })),
       findings: report.findings.map((f, index) => ({
         id: uuid(), category: f.category, timestamp: parseTimestamp(f.timestamp) ?? 0, evidence: f.evidence, confidence: f.confidence,
         kind: f.kind, impact: f.impact, fix: f.fix ?? null, topRank: report.topMistakes.indexOf(index) + 1, isDisputed: false, disputeNote: null,
+        verification: f.check?.verdict ?? null, verificationNote: f.check?.saw ?? null,
       })),
       deaths: report.deaths.map((d) => {
         const time = parseTimestamp(d.timestamp) ?? 0;
+        // Where the death came from in the timeline (scout, HUD or both), matched by time.
+        const source = outcome.timeline.deaths.filter((t) => Math.abs(t.time - time) <= 4)
+          .sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time))[0]?.source ?? null;
         return { id: uuid(), timestamp: time, cause: d.cause, avoidable: d.avoidable, isFirstDeathOfFight: d.firstDeathOfFight,
-          killerHeroKey: resolveKiller(time, d.killerHero, hints), whatToDoInstead: d.whatToDoInstead, confidence: d.confidence };
+          killerHeroKey: resolveKiller(time, d.killerHero, hints), whatToDoInstead: d.whatToDoInstead, confidence: d.confidence,
+          verification: d.check?.verdict ?? null, verificationNote: d.check?.saw ?? null, source };
       }),
-      habitChecks: habitID ? (report.habitChecks ?? []).map((c) => ({ habitID, timestamp: parseTimestamp(c.timestamp) ?? 0, done: c.done, evidence: c.evidence })) : [],
+      // Each check is stored under its habit: the one you train, or the learned one rechecked.
+      habitChecks: (report.habitChecks ?? []).map((c) => {
+        const owner = c.habit === 'recheck' ? recheckID : habitID;
+        return owner ? { habitID: owner, timestamp: parseTimestamp(c.timestamp) ?? 0, done: c.done, evidence: c.evidence, isRecheck: c.habit === 'recheck' } : null;
+      }).filter(Boolean),
     };
     match.runs = [...(match.runs ?? []), run];
     // The scout's map of fights; gemini events replace earlier ones.
@@ -131,7 +141,10 @@ export class Database {
       ownDeaths: outcome.timeline.deaths.filter((d) => d.time >= f.start && d.time <= f.end).length }));
     match.events = [...(match.events ?? []).filter((e) => e.source !== 'gemini'),
       ...outcome.timeline.deaths.map((d) => ({ timestamp: d.time, kind: 'ownDeath', payload: null, confidence: 'medium', source: 'gemini' })),
-      ...outcome.timeline.eliminations.map((t) => ({ timestamp: t, kind: 'ownElimination', payload: null, confidence: 'medium', source: 'gemini' }))];
+      ...outcome.timeline.eliminations.map((t) => ({ timestamp: t, kind: 'ownElimination', payload: null, confidence: 'medium', source: 'gemini' })),
+      // The enemy heroes the scout saw ("enemyHeroes": keys separated by commas) and your swaps ("swap": the hero key).
+      ...(outcome.detected.enemyHeroes ?? []).map((e) => ({ timestamp: e.time, kind: 'enemyHeroes', payload: e.heroKeys.join(','), confidence: 'medium', source: 'gemini' })),
+      ...(outcome.detected.swaps ?? []).map((s) => ({ timestamp: s.time, kind: 'swap', payload: s.heroKey, confidence: 'medium', source: 'gemini' }))];
     this.#fillMissingDetails(match, outcome.detected, profile);
     if (match.result === 'unknown' && outcome.timeline.result !== 'unknown') match.result = outcome.timeline.result;
     if (match.video) {
@@ -149,6 +162,15 @@ export class Database {
     match.runs = [...(match.runs ?? []), { id: uuid(), engine: 'gemini', modelID: '', rubricVersion: '', promptVersion: `${promptVersion}-${mode}`,
       startedAt, finishedAt: now(), status: 'failed', errorMessage: error.message, requestCount: 0, inputTokens: 0, outputTokens: 0,
       scores: [], findings: [], deaths: [], habitChecks: [] }];
+    this.changed();
+  }
+
+  /** Keeps the Gemini upload as soon as it is done, so trying the report again after a failure doesn't upload again. */
+  keepUpload(matchId, remote) {
+    const video = this.match(matchId)?.video;
+    if (!video || video.remoteFileURI === remote.uri) return;
+    Object.assign(video, { remoteFileURI: remote.uri, remoteName: remote.name, remoteMimeType: remote.mimeType ?? null,
+      remoteExpiresAt: new Date(Date.now() + 47 * 3600_000).toISOString() });
     this.changed();
   }
 

@@ -4,6 +4,7 @@
 import { CATEGORIES, categoryName, confidenceRank, scoreBand } from './rubric.js';
 import { roleName } from './catalog.js';
 import { deathsOf, findingsOf, latestCompletedRun, topMistakes } from './match.js';
+import { isBestModelOnly } from './sessions.js';
 
 export const WINDOW = 10;
 const time = (date) => new Date(date).getTime();
@@ -21,6 +22,9 @@ export function summarize(match, run = latestCompletedRun(match)) {
   return {
     id: match.id, playedAt: match.playedAt, heroKeys: match.heroKeys ?? [], mapKey: match.mapKey ?? null, result: match.result ?? 'unknown',
     overall: run.overallScore ?? null, scores,
+    // Only reports where every request ran on the best model draw score trend lines: scores from different models
+    // aren't comparable (a weaker model once gave flat 3s everywhere).
+    best: isBestModelOnly(run),
     topMistakes: topMistakes(run).filter((f) => !f.isDisputed).map((f) => f.category),
     mistakeCategories: new Set(mistakes.map((f) => f.category)),
     deathCauses: deaths.map((d) => d.cause),
@@ -55,7 +59,18 @@ export function trend(values, window = WINDOW) {
   return result;
 }
 
-export const overallSeries = (list) => [...list].sort(byDate).filter((s) => s.overall != null).map((s) => ({ date: s.playedAt, score: s.overall }));
+export const overallSeries = (list) => [...list].sort(byDate).filter((s) => s.overall != null).map((s) => ({ date: s.playedAt, score: s.overall, best: s.best }));
+/** The score trend: best-model reports only. */
+export const bestOverallSeries = (list) => overallSeries(list).filter((p) => p.best);
+/** The 10-match average at each point of a series, over its best-model points only (null where there aren't 3 yet). */
+export function bestRolling(points, window = WINDOW, minimum = 3) {
+  const values = [];
+  return points.map((p) => {
+    if (p.best) values.push(p.score);
+    const slice = values.slice(-window);
+    return p.best && slice.length >= Math.min(minimum, window) ? mean(slice) : null;
+  });
+}
 export const categorySeries = (category, list) => [...list].sort(byDate).filter((s) => s.scores[category] != null).map((s) => ({ date: s.playedAt, score: s.scores[category] }));
 
 function group(list, keys) {
@@ -103,72 +118,8 @@ export function categoryAverages(list, window = WINDOW) {
 
 // ---------- Sessions ----------
 
-export const SESSION_GAP = 60 * 60 * 1000;
-export const TILT_STREAK = 2;
-
-/** Your own matches with a result, analysed or not. */
-export const played = (matches) => matches.filter((m) => !m.isReference)
-  .map((m) => ({ id: m.id, playedAt: m.playedAt, result: m.result ?? 'unknown', overall: latestCompletedRun(m)?.overallScore ?? null }));
-
-export function sessions(list) {
-  const result = [];
-  for (const match of [...list].sort(byDate)) {
-    const last = result.at(-1)?.at(-1);
-    if (last && time(match.playedAt) - time(last.playedAt) <= SESSION_GAP) result.at(-1).push(match);
-    else result.push([match]);
-  }
-  return result.map((matches) => ({ matches, start: matches[0].playedAt, trailingLosses: lossesInARow(matches.length, matches),
-    wins: matches.filter((m) => m.result === 'win').length, losses: matches.filter((m) => m.result === 'loss').length }));
-}
-
-export function lossesInARow(before, matches) {
-  let count = 0;
-  for (const match of matches.slice(0, before).reverse()) {
-    if (match.result === 'loss') count += 1;
-    else if (match.result === 'unknown') continue;
-    else return count;
-  }
-  return count;
-}
-
-function sessionGroup(matches) {
-  const decided = matches.filter((m) => m.result === 'win' || m.result === 'loss');
-  const scores = matches.map((m) => m.overall).filter((v) => v != null);
-  const wins = decided.filter((m) => m.result === 'win').length;
-  return { matches: matches.length, wins, decided: decided.length, winRate: decided.length ? wins / decided.length : null,
-    averageOverall: scores.length ? mean(scores) : null, scored: scores.length };
-}
-
-export function tilt(list) {
-  const onStreak = [];
-  const otherwise = [];
-  for (const session of sessions(list)) {
-    session.matches.forEach((match, index) => (lossesInARow(index, session.matches) >= TILT_STREAK ? onStreak : otherwise).push(match));
-  }
-  const result = { onStreak: sessionGroup(onStreak), otherwise: sessionGroup(otherwise) };
-  result.canCompare = result.onStreak.matches >= 3 && result.otherwise.matches >= 3;
-  return result;
-}
-
-export function byPosition(list) {
-  const buckets = [[], [], [], []];
-  for (const session of sessions(list)) session.matches.forEach((m, index) => buckets[Math.min(index, 3)].push(m));
-  return ['1st match', '2nd match', '3rd match', '4th and later'].map((label, i) => ({ label, group: sessionGroup(buckets[i]) })).filter((x) => x.group.matches);
-}
-
-export function longestLossStreak(list) {
-  let longest = 0;
-  let current = 0;
-  for (const match of [...list].sort(byDate)) {
-    if (match.result === 'loss') { current += 1; longest = Math.max(longest, current); } else if (match.result !== 'unknown') current = 0;
-  }
-  return longest;
-}
-
-export function currentSession(list, now = new Date()) {
-  const last = sessions(list).at(-1);
-  return last && now - time(last.matches.at(-1).playedAt) <= SESSION_GAP ? last : null;
-}
+// Sessions moved to sessions.js (30-minute breaks between one match's end and the next start, as on the Mac).
+export { currentSession, longestLossStreak, lossesInARow, played, sessions, SESSION_GAP, tilt, TILT_STREAK } from './sessions.js';
 
 // ---------- Weekly report ----------
 
@@ -191,6 +142,7 @@ export const FOCUS_RULES = {
   gameSense: 'After every kill feed line, check behind you, and react to every enemy ultimate voice line.',
   deathQuality: 'Don\'t be the first death: back off to cover at half health before the fight is decided.',
   heroMechanics: 'Pick one item of your hero checklist and practise only that for the whole session.',
+  objectivePlay: 'When the timer shows overtime, touch the objective from cover with a teammate. No kill is worth losing the point.',
 };
 
 const format1 = (v) => v.toFixed(1);

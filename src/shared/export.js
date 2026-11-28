@@ -17,6 +17,12 @@ function findingLine(f) {
   return line;
 }
 
+/** The hero-choice headline (same words as the report). */
+function swapLine(swap) {
+  if (swap.verdict === 'stay') return 'Staying on your hero was right for this match.';
+  return `Swap to ${swap.hero}${swap.at ? ` around ${swap.at}` : ''}.${swap.worthLearning ? ' It isn\'t in your hero pool: worth learning for matchups like this.' : ''}`;
+}
+
 export function reportDocument(match, run, allMatches = [], habits = []) {
   const facts = [dateTime(match.playedAt), match.mode ? modeName(match.mode) : null, queueName(match.queue), resultName(match.result), rankText(match.rank),
     match.stats?.durationSeconds ? formatTimestamp(match.stats.durationSeconds) : null].filter(Boolean);
@@ -47,6 +53,15 @@ export function reportDocument(match, run, allMatches = [], habits = []) {
   const deaths = deathsOf(run);
   if (deaths.length) {
     blocks.push({ kind: 'heading', text: 'Death review' }, { kind: 'bullets', items: deaths.map((d) => `[${formatTimestamp(d.timestamp)}] ${d.cause}, avoidable: ${d.avoidable}${d.isFirstDeathOfFight ? ', first death of the fight' : ''}${d.killerHeroKey ? `, killed by ${heroName(d.killerHeroKey)}` : ''}. ${d.whatToDoInstead}`) });
+  }
+  const story = run.matchStory;
+  if (story && (story.fights.length || story.patterns.length)) {
+    blocks.push({ kind: 'heading', text: 'Match story' }, { kind: 'bullets', items: [...story.patterns.map((p) => p.text),
+      ...story.fights.map((f) => `[${f.decidingMoment}] Fight ${f.fight} (${f.outcome}): ${f.myPart}`)] });
+  }
+  if (run.swap && run.swap.verdict !== 'unclear') {
+    blocks.push({ kind: 'heading', text: 'Hero choice' }, { kind: 'paragraph', text: swapLine(run.swap) },
+      { kind: 'bullets', items: run.swap.reasons.map((r) => `[${r.timestamp}] ${r.text}`) });
   }
   const others = findingsOf(run).filter((f) => !f.topRank && f.kind !== 'strength');
   if (others.length) blocks.push({ kind: 'heading', text: 'All other findings' }, { kind: 'bullets', items: others.map(findingLine) });
@@ -140,6 +155,8 @@ ${strengthsOf(run).length ? section(match.isReference ? 'What they did right' : 
 ${run.drillTitle ? section('Drill for your next session', c.blue, `<p><b>${escape(run.drillTitle)}</b></p><ol>${(run.drillSteps ?? []).map((s) => `<li>${escape(s)}</li>`).join('')}</ol>`) : ''}
 ${section('Category scores', c.orange, `<div class="grid">${categoryScores(run).map((s) => `<div class="cell"><div class="head"><b>${escape(categoryName(s.category))}</b>${s.score != null && scoreNote(s.confidence) ? `<small>${scoreNote(s.confidence)}</small>` : ''}<span style="color:${scoreColor(s.score)}">${s.score ?? 'N/A'}</span></div><div class="meter"><div style="width:${(s.score ?? 0) * 10}%;background:${scoreColor(s.score)}"></div></div><p>${escape(s.score == null ? `Not assessable. ${s.rationale}` : s.rationale)}</p></div>`).join('')}</div>`)}
 ${deathsOf(run).length ? section('Death review', c.warning, deathsOf(run).map((d) => `<div class="card"><div><div class="line"><span class="time">${formatTimestamp(d.timestamp)}</span><span class="cat" style="color:${d.avoidable === 'yes' ? c.danger : c.secondary}">${escape(d.cause)} · avoidable: ${escape(d.avoidable)}${d.isFirstDeathOfFight ? ' · first death of the fight' : ''}</span>${d.killerHeroKey ? `<span class="cat">killed by ${escape(heroName(d.killerHeroKey))}</span>` : ''}</div><p>${escape(d.whatToDoInstead)}</p></div></div>`).join('')) : ''}
+${run.matchStory && (run.matchStory.fights.length || run.matchStory.patterns.length) ? section('Match story', c.blue, `${run.matchStory.patterns.map((p) => `<p>▸ ${escape(p.text)}</p>`).join('')}${run.matchStory.fights.map((f) => `<p><span class="time">${escape(f.decidingMoment)}</span> <b>Fight ${f.fight} · ${escape(f.outcome)}</b> ${escape(f.myPart)}</p>`).join('')}`) : ''}
+${run.swap && run.swap.verdict !== 'unclear' ? section('Hero choice', c.blue, `<p><b>${escape(swapLine(run.swap))}</b></p>${run.swap.reasons.map((r) => `<p><span class="time">${escape(r.timestamp)}</span> ${escape(r.text)}</p>`).join('')}`) : ''}
 <footer>CLIMBCOACH MATCH REPORT · RUBRIC V${escape(run.rubricVersion)} · ${escape(run.modelID)} · ${escape(dateTime(run.startedAt))}${heroImage ? ' · HERO PICTURE FROM YOUR OWN RECORDING' : ''}<br>Overwatch is a trademark of Blizzard Entertainment, Inc. ClimbCoach is not affiliated with Blizzard.</footer>
 </div></body></html>`;
 }

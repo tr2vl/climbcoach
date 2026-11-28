@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gameMap } from '../../shared/catalog.js';
 import { RUBRIC_VERSION } from '../../shared/rubric-text.js';
-import { habitBrief } from '../../shared/training.js';
+import { hero } from '../../shared/catalog.js';
+import { swapInputs } from '../../shared/meta.js';
+import { habitBrief, recheckBrief } from '../../shared/training.js';
+import { uploadProblem } from '../../shared/upload.js';
 import { GeminiEngine } from '../gemini/engine.js';
 import { nextReset } from '../gemini/quota.js';
 import { FREE_TIER_MODELS } from '../gemini/router.js';
@@ -12,13 +15,14 @@ import { readJSON, writeJSON } from '../jsonfile.js';
 import { runPipeline } from './pipeline.js';
 import { ReportProgress, ResumableEngine, stoppedByGemini, stoppedMessage } from './progress.js';
 import { PROMPT_VERSION } from './prompts.js';
-import { requestsNeeded } from './specialists.js';
+import { hudDeaths, isVideoPartRefusal, requestsNeeded } from './specialists.js';
 
 export const BEST_MODEL = 'gemini-4-hydrogen';
 
 export class AnalysisCenter {
-  constructor({ db, folder, keys, state, settings, scanHUD = null, afterReport = () => {}, notify = () => {}, makeEngine = (options) => new GeminiEngine(options) }) {
-    Object.assign(this, { db, keys, state, settings, scanHUD, afterReport, notify, makeEngine });
+  /** @param {object} options.meta  the OverFast cache (kits and win rates); optional */
+  constructor({ db, folder, keys, state, settings, meta = null, scanHUD = null, afterReport = () => {}, notify = () => {}, makeEngine = (options) => new GeminiEngine(options) }) {
+    Object.assign(this, { db, keys, state, settings, meta, scanHUD, afterReport, notify, makeEngine });
     this.folder = folder ?? null;
     this.queueFile = folder ? path.join(folder, 'analysis-queue.json') : null;
     this.queue = this.queueFile ? readJSON(this.queueFile, []) : [];
@@ -43,7 +47,25 @@ export class AnalysisCenter {
     return {
       jobs: Object.fromEntries([...this.jobs].map(([id, job]) => [id, { startedAt: job.startedAt, progress: job.progress }])),
       queue: this.queue, resumesAt: nextReset().toISOString(), requestsLeft: this.requestsLeft(), reportsLeft: this.#reportsLeft(),
+      bestBusyUntil: this.bestBusyUntil()?.toISOString() ?? null, weakerFree: this.weakerModelFree(),
     };
+  }
+
+  /**
+   * When the best model was too busy to answer, the time ClimbCoach asks it again. Null when it isn't left alone
+   * right now, or when reports may use the weaker models anyway (they then take over by themselves).
+   */
+  bestBusyUntil(now = new Date()) {
+    return this.bestOnly ? this.state.busyUntil(BEST_MODEL, now) : null;
+  }
+
+  /** True when at least one weaker free model could take a report now: not busy, not at its daily limit. */
+  weakerModelFree(now = new Date()) {
+    return FREE_TIER_MODELS.filter((model) => model !== BEST_MODEL).some((model) => {
+      if (this.state.busyUntil(model, now) || this.state.exhaustedUntil(model, now)) return false;
+      const limit = this.state.limit(model);
+      return !limit || this.state.requestsToday(model, now) < limit.requestsPerDay;
+    });
   }
 
   #reportsLeft() {
@@ -102,6 +124,8 @@ export class AnalysisCenter {
     const match = this.db.match(matchID);
     if (!match?.video) throw new Error('Attach a video or record the match first.');
     if (!fs.existsSync(match.video.path)) throw new Error('The video file was moved or deleted. Locate it in the Video panel.');
+    const problem = this.db.reusableUpload(matchID) ? null : uploadProblem({ path: match.video.path, sizeBytes: fs.statSync(match.video.path).size });
+    if (problem) throw new Error(problem);
     const bestOnly = this.bestOnly && !allowFallback;
     const left = this.requestsLeft();
     if (bestOnly && left != null && left < this.#requestsStillNeeded(matchID, mode)) {
@@ -128,12 +152,17 @@ export class AnalysisCenter {
           if (hints) this.db.replaceHUDEvents(matchID, hints);
         }
         const scoreboard = match.screenshots?.at(-1)?.path ?? null;
+        // The HUD's own deaths (read just now, or while recording), and the current kits of the heroes played.
+        context.hudDeaths = hudDeaths(this.db.match(matchID).events ?? []);
+        if (this.meta) context.heroKits = await this.meta.kitsFor(match.heroKeys ?? []).catch(() => ({}));
         const outcome = await runPipeline({
           engine, mode, context, video: match.video.path, remote: this.db.reusableUpload(matchID), hints: this.db.ocrHints(matchID),
-          scoreboardImage: scoreboard, progress, signal: controller.signal,
+          scoreboardImage: scoreboard, progress, signal: controller.signal, onUploaded: (remote) => this.db.keepUpload(matchID, remote),
+          maxParts: this.state.videoPartLimit?.() ?? undefined,
         });
         outcome.rubricVersion = RUBRIC_VERSION;
-        this.db.saveReport(matchID, outcome, { mode, startedAt: job.startedAt, profile: settings.profile, habitID: context.habit?.id ?? null, promptVersion: PROMPT_VERSION });
+        this.db.saveReport(matchID, outcome, { mode, startedAt: job.startedAt, profile: settings.profile, habitID: context.habit?.id ?? null,
+          recheckID: context.recheck?.id ?? null, promptVersion: PROMPT_VERSION });
         kept?.clear();
         await this.afterReport(matchID);
       } catch (error) {
@@ -144,6 +173,8 @@ export class AnalysisCenter {
           this.pausedUntil = nextReset();
           this.#enqueue(matchID, mode);
         } else {
+          // Gemini refused this many clips in one request: use its documented limit from now on.
+          if (error.kind === 'badRequest' && isVideoPartRefusal(error.detailMessage)) this.state.lowerVideoPartLimit?.();
           // Kept answers only help when Gemini stopped taking requests; after any other failure one of them may be
           // the cause (an answer that didn't fit), so the next try asks again from the start.
           const done = kept?.count() ?? 0;
@@ -181,6 +212,11 @@ export class AnalysisCenter {
       duration: range ? range.end - range.start : video.durationSeconds, videoDuration: video.durationSeconds, range,
       hasAudio: video.hasAudio !== false, isLiveRecording: video.source === 'liveCapture', isReference: Boolean(match.isReference),
       habit: match.isReference ? null : habitBrief(this.db.data.habits, this.db.data.matches, match.playedAt),
+      // Every 10 analysed matches a learned habit rides along to see whether it stuck.
+      recheck: match.isReference ? null : recheckBrief(this.db.data.habits, this.db.data.matches, match),
+      allyDeaths: [], enemyDeaths: [],
+      swapInputs: match.isReference ? { pool: [], results: [], meta: [], kits: [] } : swapInputs({ match, profile, matches: this.db.data.matches,
+        heroStats: this.db.data.heroStats ?? [], kits: this.meta?.kits?.kits ?? {}, heroRole: (key) => hero(key)?.role ?? null }),
     };
   }
 }

@@ -165,6 +165,8 @@ export function killFeedEvents(frames) {
 export const START_PHRASES = ['ASSEMBLEYOURTEAM', 'PREPARETOATTACK', 'PREPAREYOURDEFENSES', 'PREPARETODEFEND', 'ESCORTTHEPAYLOAD', 'STOPTHEPAYLOAD',
   'CAPTURETHEOBJECTIVE', 'DEFENDTHEOBJECTIVE', 'PUSHTHEROBOT'];
 
+/** Hero select is on screen ("ASSEMBLE YOUR TEAM"), hero picked or not. */
+export const isHeroSelect = (texts) => texts.some((t) => letters(t.text).includes('ASSEMBLEYOURTEAM'));
 export const isMatchFrame = (texts) => texts.some((t) => START_PHRASES.some((p) => letters(t.text).includes(p)));
 export const isHeroPicked = (texts) => texts.some((t) => letters(t.text).includes('ASSEMBLEYOURTEAM')) && texts.some((t) => letters(t.text).includes('CHANGEHERO'));
 export const isRoundUnderway = (texts) => texts.some((t) => START_PHRASES.some((p) => p !== 'ASSEMBLEYOURTEAM' && letters(t.text).includes(p)));

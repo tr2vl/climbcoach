@@ -1,7 +1,7 @@
 // Tests of the ported coach logic, mirroring the Mac app's tests. Run: npm test
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bannedPhrases, formatTimestamp, overallScore, parseTimestamp, scoreBand } from '../src/shared/rubric.js';
+import { bannedPhrases, CATEGORIES, formatTimestamp, overallScore, parseTimestamp, scoreBand } from '../src/shared/rubric.js';
 import { heroKeyFor } from '../src/shared/catalog.js';
 import { ReportValidator } from '../src/main/analysis/validator.js';
 import { runPipeline } from '../src/main/analysis/pipeline.js';
@@ -31,8 +31,22 @@ class FakeEngine {
     this.uploads = 0;
   }
 
-  static goodVerdict = JSON.stringify({ summary: 'You lost the fights at 1:10 and 2:05 by standing in the open.', topMistakes: [0], strengths: [],
+  static goodVerdict = JSON.stringify({ summary: 'You lost the fights at 1:10 and 1:12 by standing in the open.', topMistakes: [0], strengths: [],
     drill: { title: 'Cover first', steps: ['Name your cover before every shot.'] }, contradictions: [] });
+
+  /**
+   * A verdict as a head coach that watched its clips gives it: every item named in the prompt confirmed, every
+   * pair "both" (unless the verdict already has its own checks).
+   */
+  static withVideoChecks(verdict, system) {
+    const object = JSON.parse(verdict);
+    if (!object.verifications) {
+      const items = /give a verdict: ([FD0-9, ]+)\./.exec(system)?.[1].split(', ') ?? [];
+      object.verifications = items.map((id) => ({ id, verdict: 'confirmed', saw: 'As described.' }));
+    }
+    if (!object.pairRulings) object.pairRulings = [...system.matchAll(/(P\d+) = F\d+ and F\d+/g)].map((m) => ({ pair: m[1], supported: 'both', reason: 'Same moment.' }));
+    return JSON.stringify(object);
+  }
 
   async upload() { this.uploads += 1; return { name: 'files/x', uri: 'https://x/files/x', mimeType: 'video/mp4', state: 'ACTIVE' }; }
 
@@ -44,9 +58,9 @@ class FakeEngine {
       text = JSON.stringify({ fights: [{ start: '1:00', end: '1:20', outcome: 'lost', killsFor: 1, killsAgainst: 3 }, { start: '2:00', end: '2:15', outcome: 'won', killsFor: 3, killsAgainst: 1 }],
         deaths: [{ timestamp: '1:12', killerHero: 'Genji' }, { timestamp: '9:99', killerHero: '' }], eliminations: ['2:05'], result: 'loss', heroes: ['Soldier: 76', 'Unknown Hero'], map: 'Hollywood' });
     } else if (system.startsWith('You are the head coach')) {
-      text = this.verdicts.length > 1 ? this.verdicts.shift() : this.verdicts[0];
+      text = FakeEngine.withVideoChecks(this.verdicts.length > 1 ? this.verdicts.shift() : this.verdicts[0], system);
     } else {
-      const categories = ['aim', 'movement', 'positioning', 'engagement', 'targetPriority', 'cooldowns', 'ultEconomy', 'gameSense', 'deathQuality', 'heroMechanics'].filter((c) => system.includes(`(${c})`));
+      const categories = CATEGORIES.filter((c) => system.includes(`(${c})`));
       const answer = {
         categories: categories.map((category) => ({ category, assessable: true, score: 3, confidence: 'high', rationale: 'Matches the 3–4 anchor.', evidence: ['1:05', '1:10'] })),
         findings: [
@@ -240,16 +254,16 @@ test('a request a busy model took is not sent again, and the model rests for 20 
   assert.equal(state.busyUntil('a', new Date(Date.now() + 21 * 60_000)), null);
 });
 
-test('an overloaded model gets one more try after 30 s, then rests', async () => {
+test('an overloaded model is not asked again, then rests', async () => {
   const state = new GeminiState(null);
   const calls = [];
   const router = new ModelRouter({ models: ['a'], state, sleep: async (s) => { calls.push(`sleep ${s}`); } });
   await assert.rejects(router.run(async (m) => { calls.push(m); throw errorFromResponse(503, '{"error":{"message":"high demand"}}'); }), (e) => e.kind === 'overloaded');
-  assert.deepEqual(calls, ['a', 'sleep 30', 'a']);
-  assert.equal(state.today()[0].unanswered, 2);
+  assert.deepEqual(calls, ['a']);
+  assert.equal(state.today()[0].unanswered, 1);
   assert.equal(state.today()[0].requests, 0);
   await assert.rejects(router.run(async (m) => { calls.push(m); return m; }), (e) => e.kind === 'overloaded');
-  assert.deepEqual(calls, ['a', 'sleep 30', 'a']); // no request while it rests
+  assert.deepEqual(calls, ['a']); // no request while it rests
   assert.match(new GeminiError('noAnswer', { minutes: 8 }).message, /didn't answer within 8 minutes/);
   assert.match(new GeminiError('overloaded').message, /leaves it alone for 20 minutes/);
 });
@@ -482,5 +496,121 @@ test('the Markdown export lists every section', async () => {
   assert.ok(text.startsWith('# '));
   for (const heading of ['## Overall', '## Compared with your last 5 Damage matches', '## Habit check: Second through the door', '## 3 costliest mistakes', '## Category scores', '## Death review']) {
     assert.ok(text.includes(heading), heading);
+  }
+});
+
+test('a busy best model offers the weaker models, unless they are busy or used up too', () => {
+  const state = new GeminiState(null);
+  const prefs = {};
+  const center = new AnalysisCenter({ db: new Database(null), keys: { read: () => 'k' }, state, settings: { get: () => ({ profile: {}, prefs }) } });
+  const now = new Date();
+  assert.equal(center.bestBusyUntil(now), null);
+  state.markBusy('gemini-4-hydrogen', now);
+  assert.equal(center.bestBusyUntil(now).getTime(), now.getTime() + GeminiState.busyPause);
+  assert.equal(center.status().bestBusyUntil, new Date(now.getTime() + GeminiState.busyPause).toISOString());
+  // The pause ends: Hydrogen is asked again.
+  assert.equal(center.bestBusyUntil(new Date(now.getTime() + GeminiState.busyPause + 1000)), null);
+  // With the weaker models allowed anyway they take over by themselves: nothing to offer.
+  prefs.reportsBestModelOnly = false;
+  assert.equal(center.bestBusyUntil(now), null);
+  prefs.reportsBestModelOnly = true;
+  // Hydrogen busy doesn't count against the weaker models.
+  assert.ok(center.weakerModelFree(now));
+  state.markBusy('gemini-3.8-flash', now);
+  assert.ok(center.weakerModelFree(now));
+  state.markDailyLimit('gemini-3.5-flash-lite', now);
+  assert.ok(!center.weakerModelFree(now));
+  assert.equal(center.status().weakerFree, false);
+});
+
+test('the recording picker lists whole screens and notices a game Windows hides', async () => {
+  const { pickList, parseRunningGames, runningGames } = await import('../src/main/sources.js');
+  assert.deepEqual(parseRunningGames('Overwatch|Overwatch\r\nGeForceNOW|GeForce NOW\r\n\r\n'),
+    [{ process: 'Overwatch', title: 'Overwatch' }, { process: 'GeForceNOW', title: 'GeForce NOW' }]);
+  assert.deepEqual(parseRunningGames('Overwatch|'), [{ process: 'Overwatch', title: 'Overwatch' }]);
+  const sources = [
+    { id: 'window:11:0', name: 'Discord' }, { id: 'window:12:0', name: 'ClimbCoach' }, { id: 'window:13:0', name: 'Overwatch' },
+    { id: 'screen:0:0', name: 'Screen 1' }, { id: 'screen:1:0', name: 'Screen 2' },
+  ];
+  const listed = pickList(sources, [{ process: 'Overwatch', title: 'Overwatch' }]);
+  assert.equal(listed.hiddenGame, null);
+  assert.deepEqual(listed.sources.map((s) => s.name), ['Overwatch', 'Discord', 'Whole screen 1', 'Whole screen 2']);
+  // Fullscreen Overwatch minimised while ClimbCoach is in front: not offered by Windows, so the screens come first.
+  const hidden = pickList(sources.filter((s) => s.name !== 'Overwatch').slice(0, 3), [{ process: 'Overwatch', title: 'Overwatch' }]);
+  assert.equal(hidden.hiddenGame, 'Overwatch');
+  assert.deepEqual(hidden.sources.map((s) => [s.name, s.kind]), [['Whole screen', 'screen'], ['Discord', 'window']]);
+  assert.equal(pickList(sources.slice(0, 2), []).hiddenGame, null);
+  // Not on Windows: no PowerShell.
+  assert.deepEqual(await runningGames({ platform: 'darwin' }), []);
+  let args = null;
+  const found = await runningGames({ platform: 'win32', run: (cmd, a, options, done) => { args = [cmd, a]; done(null, 'Overwatch|Overwatch\r\n'); } });
+  assert.equal(args[0], 'powershell.exe');
+  assert.match(args[1].at(-1), /Get-Process -Name Overwatch,GeForceNOW/);
+  assert.deepEqual(found, [{ process: 'Overwatch', title: 'Overwatch' }]);
+  assert.deepEqual(await runningGames({ platform: 'win32', run: (cmd, a, options, done) => done(new Error('no powershell')) }), []);
+});
+
+test('a retry after Gemini was too busy reads the HUD and uploads only once', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-retry-'));
+  const video = path.join(folder, 'match.mp4');
+  fs.writeFileSync(video, 'x');
+  try {
+    let uploads = 0;
+    let scans = 0;
+    const busy = {
+      async upload() { uploads += 1; return { name: 'files/kept', uri: 'https://x/files/kept', mimeType: 'video/mp4', state: 'ACTIVE' }; },
+      async delete() {},
+      async generate() { throw new GeminiError('overloaded'); },
+    };
+    const db = new Database(null);
+    const match = db.addMatch({ playedAt: '2026-11-20T19:00:00Z', role: 'damage', heroKeys: ['soldier-76'], mapKey: 'hollywood', video: { source: 'import', path: video, durationSeconds: 600 } });
+    const center = new AnalysisCenter({ db, folder, keys: { read: () => 'k' }, state: new GeminiState(null),
+      settings: { get: () => ({ profile: { inGameName: 'Rookie' }, prefs: {} }) }, makeEngine: () => busy,
+      // Like HudScanner.scan: skipped once the video was scanned (db.replaceHUDEvents notes hudScannedAt).
+      scanHUD: async (m) => { if (db.match(m.id).video.hudScannedAt) return null; scans += 1; return [{ time: 5, kind: 'deathScreen', payload: null }]; } });
+    const finish = async () => { for (let i = 0; i < 200 && center.jobs.size; i += 1) await new Promise((r) => setTimeout(r, 10)); };
+    center.start(match.id);
+    await finish();
+    assert.equal(db.match(match.id).runs.at(-1).status, 'failed');
+    assert.equal(db.match(match.id).video.remoteFileURI, 'https://x/files/kept');
+    center.start(match.id, { allowFallback: true });
+    await finish();
+    assert.equal(uploads, 1);
+    assert.equal(scans, 1);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('videos Gemini can\'t take are named before uploading, and failed uploads say why', async () => {
+  const { uploadProblem, UPLOAD_LIMIT_BYTES } = await import('../src/shared/upload.js');
+  assert.match(uploadProblem({ path: 'C:\\Videos\\2026-11-28 19-02-11.mkv', sizeBytes: 900e6 }), /can't read \.mkv.*Remux Recordings/);
+  assert.match(uploadProblem({ path: 'match.mp4', sizeBytes: UPLOAD_LIMIT_BYTES + 1 }), /up to 2 GB; this one is 2\.0 GB/);
+  assert.equal(uploadProblem({ path: 'match.mp4', sizeBytes: 900e6 }), null);
+  assert.equal(uploadProblem({ path: 'match.webm', sizeBytes: 900e6 }), null);
+  assert.match(new GeminiError('fileProcessingFailed', { name: 'files/a', reason: 'Video codec not supported' }).message, /Google says: "Video codec not supported"/);
+  assert.match(new GeminiError('fileProcessingFailed', { name: 'files/a' }).message, /gave no reason/);
+  assert.match(new GeminiError('fileProcessingFailed', { name: 'files/a', timedOut: true }).message, /still processing/);
+  assert.match(new GeminiError('connection', { during: 'upload', code: 'ECONNRESET' }).message, /^The upload to Gemini broke off \(ECONNRESET\)/);
+  assert.ok(stoppedByGemini(new GeminiError('connection', {})));
+  // A connection that breaks off mid-upload comes back as a named error, not "fetch failed".
+  const { GeminiClient } = await import('../src/main/gemini/client.js');
+  const file = path.join(os.tmpdir(), `cc-up-${Date.now()}.mp4`);
+  fs.writeFileSync(file, 'video');
+  try {
+    let call = 0;
+    const fetchImpl = async () => {
+      call += 1;
+      if (call === 1) return new Response('{}', { status: 200, headers: { 'x-goog-upload-url': 'https://upload.example/s1' } });
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    };
+    await assert.rejects(new GeminiClient('k', { fetchImpl }).uploadVideo(file, { displayName: 'x', mimeType: 'video/mp4' }),
+      (e) => e.kind === 'connection' && e.during === 'upload' && e.code === 'ECONNRESET');
+    // Processing failed: Google's reason travels along.
+    const states = [{ name: 'files/a', state: 'PROCESSING' }, { name: 'files/a', state: 'FAILED', error: { message: 'Invalid video' } }];
+    const polling = new GeminiClient('k', { fetchImpl: async () => new Response(JSON.stringify(states.shift())), sleep: async () => {} });
+    await assert.rejects(polling.waitUntilActive({ name: 'files/a', state: 'PROCESSING' }), (e) => e.kind === 'fileProcessingFailed' && /Invalid video/.test(e.message));
+  } finally {
+    fs.rmSync(file, { force: true });
   }
 });

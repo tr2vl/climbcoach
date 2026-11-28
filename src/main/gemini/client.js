@@ -21,11 +21,16 @@ export class GeminiClient {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(options.signal ? [options.signal] : [])]);
     let response;
     try {
-      response = await this.fetch(url, { ...options, signal, headers: { 'x-goog-api-key': this.apiKey, ...(options.headers ?? {}) } });
+      const { during, ...init } = options;
+      response = await this.fetch(url, { ...init, signal, headers: { 'x-goog-api-key': this.apiKey, ...(options.headers ?? {}) } });
     } catch (error) {
       if (options.signal?.aborted) throw new GeminiError('cancelled');
       // An overloaded model can hang instead of answering 503.
       if (error.name === 'TimeoutError') throw new GeminiError('noAnswer', { minutes: Math.round(timeout / 60_000) });
+      // No answer at all: no connection, or it broke off. Windows' own reason, so it can be told apart.
+      if (error instanceof TypeError) {
+        throw new GeminiError('connection', { during: options.during ?? null, code: error.cause?.code ?? error.cause?.message ?? null });
+      }
       throw error;
     }
     if (!response.ok) throw errorFromResponse(response.status, await response.text());
@@ -50,7 +55,7 @@ export class GeminiClient {
     const stream = fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 });
     stream.on('data', (chunk) => { sent += chunk.length; onProgress?.(sent / size); });
     const response = await this.#send(uploadURL, {
-      method: 'POST', signal, duplex: 'half', body: Readable.toWeb(stream),
+      method: 'POST', signal, duplex: 'half', body: Readable.toWeb(stream), during: 'upload',
       headers: { 'Content-Length': String(size), 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
     }, 30 * 60_000);
     const remote = (await response.json()).file;
@@ -61,12 +66,12 @@ export class GeminiClient {
     let current = remote;
     for (let poll = 0; poll < maxPolls; poll += 1) {
       if (current.state === 'ACTIVE') return current;
-      if (current.state === 'FAILED') throw new GeminiError('fileProcessingFailed', { name: remote.name });
+      if (current.state === 'FAILED') throw new GeminiError('fileProcessingFailed', { name: remote.name, reason: current.error?.message ?? null });
       await this.sleep(every);
       if (signal?.aborted) throw new GeminiError('cancelled');
       current = await (await this.#send(`${BASE}/v1beta/${remote.name}`, { signal })).json();
     }
-    throw new GeminiError('fileProcessingFailed', { name: remote.name });
+    throw new GeminiError('fileProcessingFailed', { name: remote.name, timedOut: true });
   }
 
   async generate(model, request, { signal } = {}) {

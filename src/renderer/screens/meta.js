@@ -2,6 +2,8 @@
 import { HEROES, MAPS, hero, heroName, modeName, RANK_TIERS, capitalize } from '../../shared/catalog.js';
 import { byHero, byMap, summaries } from '../../shared/progress.js';
 import { kitChangeSummary, queryKey, queryLabel, shifts } from '../../shared/meta.js';
+import { kindTitle, NOTEBOOK, notebookEntries, notebookProblems, problemDetail } from '../../shared/notebook.js';
+import { formatTimestamp } from '../../shared/rubric.js';
 import { percent, scoreColor } from '../components.js';
 import { button, h, icon, panel, screen, sectionTitle } from '../ui.js';
 
@@ -84,9 +86,28 @@ export function mapsScreen(app) {
             const g = groups.get(selected.key);
             return h('div', { class: 'muted' }, r ? `${r.matches} matches · ${r.wins} wins · ${r.losses} losses${r.wins + r.losses ? ` · ${percent(r.wins / (r.wins + r.losses))} win rate` : ''}${g?.averageOverall != null ? ` · average score ${g.averageOverall.toFixed(1)}` : ''}` : 'You haven\'t played this map in a recorded match yet.');
           })()),
+        notebookPanel(app, selected),
         panel({}, sectionTitle('Your notes', h('span', { class: 'caption' }, 'Saved when you leave the field')),
           h('textarea', { class: 'input', style: { minHeight: '180px' }, placeholder: 'Where to stand on first point, the flank route that keeps killing you, the high ground to take…',
             onchange: (e) => app.climb.maps.note(selected.key, e.target.value) }, note)))));
+}
+
+/** The problems that come back on this map, from your reports there (port of MapNotebookPanel). */
+function notebookPanel(app, map) {
+  const entries = notebookEntries(map.key, app.data.matches);
+  const problems = notebookProblems(entries);
+  return panel({ accent: 'var(--warning)' }, sectionTitle('Map notebook'),
+    h('div', { class: 'caption' }, `Positioning, objective and death notes from your reports on ${map.name}, without the ones rejected on video, disputed by you or low in confidence. `
+      + `ClimbCoach can't see where on the map you stood, so a recurring problem is the same kind of mistake in ${NOTEBOOK.minimumMatches} or more matches here, not the same spot. The coach's own words often name the spot.`),
+    !entries.length ? h('div', { class: 'muted' }, 'Nothing saved yet. Reports of your matches here fill this in.')
+      : !problems.length ? h('div', { class: 'muted' }, `${entries.length} notes saved, but no problem has come back in ${NOTEBOOK.minimumMatches} matches here yet.`)
+        : problems.map((problem) => h('div', { class: 'stack', style: { gap: '6px' } },
+          h('div', { class: 'heading' }, kindTitle(problem.kind)), h('div', { class: 'caption' }, problemDetail(problem)),
+          problem.entries.slice(0, 3).map((entry) => h('button', { class: 'match-row', title: 'Open this report', onclick: () => app.showMatch(entry.matchID) },
+            h('div', { class: 'stack grow', style: { gap: '2px', textAlign: 'left' } },
+              h('div', { class: 'caption' }, `${new Date(entry.playedAt).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })} · ${formatTimestamp(entry.timestamp)}`),
+              h('div', {}, entry.text)),
+            entry.confirmed ? h('span', { title: 'Confirmed on video', 'aria-label': 'Confirmed on video', style: { color: 'var(--success)' } }, '✔') : null)))));
 }
 
 export { HEROES };

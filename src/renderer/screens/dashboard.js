@@ -1,7 +1,7 @@
 // Dashboard: where you stand right now, and what the coach says before you play.
 import { heroName, rankText, roleName } from '../../shared/catalog.js';
 import { latestCompletedRun } from '../../shared/match.js';
-import { compareMatch, currentSession, overallSeries, played, recurringMistakes, summaries, tilt, TILT_STREAK, trend } from '../../shared/progress.js';
+import { bestOverallSeries, compareMatch, currentSession, played, recurringMistakes, summaries, tilt, TILT_STREAK, trend } from '../../shared/progress.js';
 import { categoryName, scoreBand } from '../../shared/rubric.js';
 import { kitChangeSummary, queryKey, shifts } from '../../shared/meta.js';
 import { activeHabit, briefing, coachFacts, debrief, habitMatches, nudges } from '../../shared/training.js';
@@ -91,7 +91,7 @@ function trendPanel(app) {
   const list = summaries(app.data.matches);
   const latest = [...list].sort((a, b) => new Date(b.playedAt) - new Date(a.playedAt))[0];
   if (!latest) return null;
-  const t = trend(overallSeries(list).map((p) => p.score));
+  const t = trend(bestOverallSeries(list).map((p) => p.score));
   const recurring = recurringMistakes(list)[0];
   const arrow = { improving: '↑ Improving', declining: '↓ Declining', flat: '→ Flat' };
   return panel({ accent: 'var(--orange)' },

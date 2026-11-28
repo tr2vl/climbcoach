@@ -1,12 +1,14 @@
 // The system prompts. Every analyzer prompt embeds the rubric verbatim, honesty rules included.
-// (Port of PromptBuilder p5; Windows adds the match range of a recording that wasn't cut.)
+// (Port of PromptBuilder p10; Windows adds the match range of a recording that wasn't cut.)
 import { heroName, modeName, rankText, roleName } from '../../shared/catalog.js';
 import { categoryName, formatTimestamp } from '../../shared/rubric.js';
 import { RUBRIC_TEXT } from '../../shared/rubric-text.js';
 import { checklistFor, CHECKLIST_VERSION } from '../../shared/checklists.js';
 import { SPECIALISTS } from './specialists.js';
+import { deathID, findingID, isEmptyPlan } from './verification.js';
 
-export const PROMPT_VERSION = 'p5w';
+export const PROMPT_VERSION = 'p10w';
+export const RECHECK_TAG = 'recheck';
 
 const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 const heroNames = (context) => context.heroKeys.map(heroName).join(', ') || 'unknown';
@@ -22,6 +24,8 @@ Find, using absolute video time (m:ss):
 - Every elimination by the player in the kill feed.
 - The match result from the end screen, or "unknown".
 - The heroes the player played, in order (from the weapon, abilities and HUD), and the map.
+- enemyHeroes: the enemy team's heroes each time you can clearly see them: the kill feed (enemy names sit on red plates next to the hero icon), the kill cam, the scoreboard, or an enemy on screen. One entry per moment, listing every enemy hero clearly visible then. The same rule as for killers: never map an unfamiliar hero to a similar-looking older one. An empty list is better than a wrong hero.
+- mySwaps: every time the player switches hero, the time the new hero is first played and that hero.
 List only what you can actually see or hear. Leave out anything you are unsure about.
 ${readsScoreboard ? scoreboardTask(context.inGameName) : ''}
 ${hintBlock(hints)}`;
@@ -59,24 +63,50 @@ How to answer:
 ${RUBRIC_TEXT}`;
 }
 
-export function orchestrator(context, merged, rejected) {
-  return `You are the head coach of ClimbCoach. Specialist coaches reviewed one recording of the player's match. Their scores, numbered findings and death reviews are below. You don't see the video; work only from this material.
+const EMPTY_PLAN = { findings: [], deaths: [], pairs: [], clips: [], wholeMatchFPS: null, onWholeMatch: [] };
+
+export function orchestrator(context, merged, rejected, plan = EMPTY_PLAN, matchData = '') {
+  const checking = !isEmptyPlan(plan);
+  const video = plan.clips.length > 0 || plan.wholeMatchFPS != null;
+  const intro = checking
+    ? 'Before you decide, you check them on video: the clips before this text each start with a line naming the items they show.'
+    : video ? 'You also get the whole match at a low frame rate, for the match story.' : 'You don\'t see the video; work only from this material.';
+  const n = (step) => (checking ? step + 2 : step);
+  return `You are the head coach of ClimbCoach. Specialist coaches reviewed one recording of the player's match. Their scores, numbered findings (F0, F1, ...) and death reviews (D0, D1, ...) are below. ${intro}
 
 ${matchFacts(context)}
 
 Your tasks:
-1. contradictions: when two findings or a finding and a score contradict each other (for example "in cover" and "in the open" at the same moment), drop the weaker-evidenced finding by its number and give the reason.
-2. topMistakes: the numbers of the up to 3 mistakes that cost the most, most costly first. Never a low-confidence finding.
-3. strengths: the numbers of up to 3 strength findings worth keeping, strongest first, only from categories with 2 or more medium- or high-confidence strength moments (honesty rule 6). Otherwise an empty list.
-4. ${drillTask(context)}
-5. summary: 2–4 sentences in the voice of a strict pro coach: what decided the fights, with timestamps. Critique the play, not the person. No praise the rubric doesn't allow.${habitSummaryTask(context, merged)}
+${verificationTasks(plan)}
+${n(1)}. contradictions: when two findings or a finding and a score contradict each other (for example "in cover" and "in the open" at the same moment), drop the weaker-evidenced finding by its number and give the reason.
+${n(2)}. topMistakes: the numbers of the up to 3 mistakes that cost the most, most costly first. Never a low-confidence finding.${checking ? ' Only findings you confirmed on video count.' : ''}
+${n(3)}. strengths: the numbers of up to 3 strength findings worth keeping, strongest first, only from categories with 2 or more medium- or high-confidence strength moments (honesty rule 6). Otherwise an empty list.
+${n(4)}. ${drillTask(context)}
+${n(5)}. summary: 2 to 4 sentences in the voice of a strict pro coach: what decided the fights, with timestamps. Cite only timestamps of findings and deaths you keep (within 2 seconds). Critique the play, not the person. No praise the rubric doesn't allow.${habitSummaryTask(context, merged)}
+${n(6)}. matchStory: fights: for each numbered fight below, its number, the outcome (won, lost, even or unclear), the player's part in it in one sentence, and the deciding moment (timestamp, inside the fight). patterns: 2 to 4 patterns across the match. Any count or percentage in a pattern must be one of the local numbers below, quoted exactly, with its id in factIds. Never count anything yourself.
+${n(7)}. swap: should the player have swapped hero? verdict stay, swap or unclear. hero: the hero to swap to, from the player's hero pool; if the best option is outside it, name it and set worthLearning true; "" when staying or unclear. at: the timestamp where the swap should have happened, "" when staying. reasons: one sentence each, citing a moment of this match by its timestamp (a death, a finding or an enemy hero seen). "X counters Y" without a moment from this match is not a reason. Use the win and pick rates and kits only as background. Never guess an unfamiliar hero.
 ${rejectedText(rejected)}
+
+--- MATCH DATA ---
+${matchData}
 
 --- SPECIALIST MATERIAL ---
 ${material(merged)}
 
 --- RUBRIC ---
 ${RUBRIC_TEXT}`;
+}
+
+/** The video checks, when there are clips to check. */
+export function verificationTasks(plan) {
+  if (isEmptyPlan(plan)) return '';
+  const items = [...plan.findings.map(findingID), ...plan.deaths.map(deathID)].join(', ');
+  const lines = [`1. verifications: for each of these items, watch its moment and give a verdict: ${items}. confirmed: the video shows what the finding or death review says. rejected: the video shows something else. unclear: the footage doesn't show enough to tell. In "saw", say what is actually visible at that time. Judge only what you see.`];
+  lines.push(plan.pairs.length
+    ? `2. pairRulings: for each pair (${plan.pairs.map((p) => `${p.id} = F${p.first} and F${p.second}`).join(', ')}), findings from different specialists within 3 seconds of each other: give the finding the video supports (its F number), or "both" when they don't contradict each other, and the reason.`
+    : '2. pairRulings: an empty list.');
+  if (plan.onWholeMatch.length) lines.push(`These items are only on the low-frame-rate whole-match video, so judge them there: ${plan.onWholeMatch.join(', ')}.`);
+  return lines.join('\n');
 }
 
 export function matchFacts(context) {
@@ -119,15 +149,31 @@ function checklistText(group, context) {
   if (!group.includes('heroMechanics')) return '';
   const blocks = context.heroKeys.map((key) => {
     const items = checklistFor(key);
-    return items ? `${heroName(key)} checklist:\n${items.map((item) => `- ${item}`).join('\n')}` : `${heroName(key)}: no checklist, so don't assess this hero's mechanics.`;
+    return items ? `${heroName(key)} checklist:\n${items.map((item) => `- ${item}`).join('\n')}${kitText(heroName(key), context.heroKits?.[key])}`
+      : `${heroName(key)}: no checklist, so don't assess this hero's mechanics.`;
   });
   return `Hero checklists (version ${CHECKLIST_VERSION}):\n${blocks.join('\n')}`;
+}
+
+/** A hero's current kit for the prompt: abilities, perks and hit points, marked as the current patch. */
+export function kitText(name, note) {
+  const kit = note?.kit;
+  if (!kit || !Object.keys(kit.abilities ?? {}).length) return '';
+  const date = note.fetchedAt ? `, fetched ${new Date(note.fetchedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : '';
+  const sorted = (object) => Object.entries(object ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const lines = [`${name}'s current kit (OverFast, from Blizzard's hero pages${date}). This is the current patch: where it differs from what you remember, trust it over your training knowledge.`];
+  lines.push(...sorted(kit.abilities).map(([k, v]) => `- ${k}: ${v}`));
+  lines.push(...sorted(kit.perks).map(([k, v]) => `- Perk ${k}: ${v}`));
+  const hp = kit.hitpoints ?? {};
+  if (hp.total != null) lines.push(`- Hit points: ${hp.total}${hp.armor > 0 ? ` (armor ${hp.armor})` : ''}${hp.shields > 0 ? ` (shields ${hp.shields})` : ''}.`);
+  return `\n${lines.join('\n')}`;
 }
 
 function timelineText(timeline) {
   const lines = [];
   if (timeline.deaths.length) {
-    lines.push(`Deaths found by the scout pass (verify them; they can be wrong): ${timeline.deaths.map((d) => formatTimestamp(d.time) + (d.killerHero ? ` by ${d.killerHero}` : '')).join(', ')}.`);
+    lines.push(`The player's deaths, from the scout pass and the on-device HUD (verify them; they can be wrong): ${timeline.deaths.map((d) => formatTimestamp(d.time) + (d.killerHero ? ` by ${d.killerHero}` : '')
+      + (d.source === 'hud' ? ' (seen only by the HUD: kill feed or death screen)' : '')).join(', ')}.`);
   }
   if (timeline.fights.length) {
     lines.push(`Fights found by the scout pass: ${timeline.fights.map((f) => `${formatTimestamp(f.start)}–${formatTimestamp(f.end)} (${f.outcome})`).join(', ')}.`);
@@ -141,20 +187,36 @@ function hintBlock(hints) {
     + hints.map((hint) => `- ${hint}`).join('\n');
 }
 
-/** Whether this group checks the habit: the group that owns the habit's category does. */
-export function checksHabit(group, context) {
-  if (!context.habit || context.isReference) return false;
-  return group.flatMap((key) => SPECIALISTS[key].categories).includes(context.habit.card.category);
-}
+const owns = (group, habit) => group.flatMap((key) => SPECIALISTS[key].categories).includes(habit.card.category);
+/** Whether this group checks the habit you train: the group that owns the habit's category does. */
+export const checksCurrentHabit = (group, context) => Boolean(context.habit && !context.isReference && owns(group, context.habit));
+/** Whether this group checks the learned habit rechecked in this report. */
+export const checksRecheck = (group, context) => Boolean(context.recheck && !context.isReference && owns(group, context.recheck));
+/** Whether this group checks any habit (it then answers habitChecks). */
+export const checksHabit = (group, context) => checksCurrentHabit(group, context) || checksRecheck(group, context);
+/** The habit tags this group's answer may use: "current" and/or "recheck". */
+export const habitTags = (group, context) => [...(checksCurrentHabit(group, context) ? ['current'] : []), ...(checksRecheck(group, context) ? [RECHECK_TAG] : [])];
 
 function habitTask(group, context) {
-  if (!checksHabit(group, context)) return '';
-  const card = context.habit.card;
-  return `Habit check (rubric "Habit checks"): the player is training one habit, "${card.title}".
+  const sections = [];
+  const both = checksCurrentHabit(group, context) && checksRecheck(group, context);
+  if (checksCurrentHabit(group, context)) {
+    const card = context.habit.card;
+    sections.push(`Habit check (rubric "Habit checks"): the player is training one habit, "${card.title}".
 - When: ${card.trigger}.
 - Do: ${card.action}.
 - A coach sees it when: ${card.check}.
-For every moment in the footage where the "when" situation comes up, add a habitChecks entry: the absolute timestamp, done true or false, and the evidence visible then. Only moments you can actually see; if the situation never comes up, return an empty list. Habit checks never change a score and are not findings.`;
+For every moment in the footage where the "when" situation comes up, add a habitChecks entry: the absolute timestamp, done true or false, and the evidence visible then${both ? ', with habit "current"' : ''}. Only moments you can actually see; if the situation never comes up, return no entries for it. Habit checks never change a score and are not findings.`);
+  }
+  if (checksRecheck(group, context)) {
+    const card = context.recheck.card;
+    sections.push(`Recheck of a learned habit: the player learned "${card.title}" earlier; check it again the same way.
+- When: ${card.trigger}.
+- Do: ${card.action}.
+- A coach sees it when: ${card.check}.
+Add a habitChecks entry with habit "recheck" for every moment its "when" situation comes up: the timestamp, done true or false, and the evidence. Only moments you can actually see.`);
+  }
+  return sections.join('\n');
 }
 
 export function drillTask(context) {
@@ -168,7 +230,7 @@ export function drillTask(context) {
 function habitSummaryTask(context, merged) {
   const habit = context.habit;
   if (!habit || context.isReference) return '';
-  const checks = merged.habitChecks ?? [];
+  const checks = (merged.habitChecks ?? []).filter((c) => c.habit !== RECHECK_TAG);
   const now = checks.length
     ? `This match: done in ${checks.filter((c) => c.done).length} of ${checks.length} checked moments (${checks.map((c) => `${c.timestamp} ${c.done ? 'done' : 'missed'}`).join(', ')}).`
     : 'No moment in this match was checked for the habit.';
@@ -188,12 +250,12 @@ export function material(merged) {
   }
   lines.push('Findings:');
   merged.findings.forEach((f, index) => {
-    lines.push(`[${index}] ${f.timestamp} ${categoryName(f.category)} ${f.kind}, impact ${f.impact}, confidence ${f.confidence}: ${f.evidence}${f.fix ? ` Fix: ${f.fix}` : ''}`);
+    lines.push(`[F${index}] ${f.timestamp} ${categoryName(f.category)} ${f.kind}, impact ${f.impact}, confidence ${f.confidence}: ${f.evidence}${f.fix ? ` Fix: ${f.fix}` : ''}`);
   });
   if (merged.deaths.length) {
     lines.push('Death reviews:');
-    for (const d of merged.deaths) {
-      lines.push(`- ${d.timestamp}: cause ${d.cause}, avoidable ${d.avoidable}, first death of fight ${d.firstDeathOfFight ? 'yes' : 'no'}${d.killerHero ? `, killed by ${d.killerHero}` : ''}. Instead: ${d.whatToDoInstead}`);
+    for (const [index, d] of merged.deaths.entries()) {
+      lines.push(`[D${index}] ${d.timestamp}: cause ${d.cause}, avoidable ${d.avoidable}, first death of fight ${d.firstDeathOfFight ? 'yes' : 'no'}${d.killerHero ? `, killed by ${d.killerHero}` : ''}. Instead: ${d.whatToDoInstead}`);
     }
   }
   return lines.join('\n');

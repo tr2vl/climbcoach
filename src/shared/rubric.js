@@ -1,22 +1,22 @@
-// The ten scored categories of the rubric, weights, confidence, the overall score, honesty rules and
+// The eleven scored categories of the rubric (objective play since v1.5; older reports don't have it), weights, confidence, the overall score, honesty rules and
 // video timestamps (port of RubricCategory, ScoreAggregator, ScoreBand, HonestyRules, MatchTimestamp).
 
-export const CATEGORIES = ['aim', 'movement', 'positioning', 'engagement', 'targetPriority', 'cooldowns', 'ultEconomy', 'gameSense', 'deathQuality', 'heroMechanics'];
+export const CATEGORIES = ['aim', 'movement', 'positioning', 'engagement', 'targetPriority', 'cooldowns', 'ultEconomy', 'gameSense', 'deathQuality', 'heroMechanics', 'objectivePlay'];
 
 const NAMES = {
   aim: 'Aim', movement: 'Movement', positioning: 'Positioning', engagement: 'Engagement & tempo',
   targetPriority: 'Target priority', cooldowns: 'Cooldown discipline', ultEconomy: 'Ultimate economy',
-  gameSense: 'Game sense & awareness', deathQuality: 'Death quality', heroMechanics: 'Hero mechanics',
+  gameSense: 'Game sense & awareness', deathQuality: 'Death quality', heroMechanics: 'Hero mechanics', objectivePlay: 'Objective play',
 };
 export const categoryName = (category) => NAMES[category] ?? category;
 
-/** Weights from the rubric's "Overall score" table. Tank uses the DPS weights. */
+/** Weights from the rubric's "Overall score" table (v1.5). Tank uses the DPS weights. */
 export function weight(category, role) {
   const support = role === 'support';
   return {
-    aim: support ? 8 : 14, movement: 8, positioning: support ? 16 : 15, engagement: 12,
-    targetPriority: support ? 14 : 10, cooldowns: support ? 10 : 9, ultEconomy: support ? 10 : 8,
-    gameSense: 8, deathQuality: support ? 10 : 12, heroMechanics: 4,
+    aim: support ? 7 : 13, movement: 7, positioning: support ? 15 : 14, engagement: 11,
+    targetPriority: support ? 13 : 9, cooldowns: support ? 9 : 8, ultEconomy: support ? 9 : 7,
+    gameSense: 8, deathQuality: support ? 9 : 11, heroMechanics: 4, objectivePlay: 8,
   }[category];
 }
 

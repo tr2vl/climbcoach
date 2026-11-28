@@ -2,9 +2,10 @@
 // quota or gone (port of ModelRouter). A per-minute limit is waited out; a daily limit skips the model
 // until Google resets it.
 //
-// A model too busy to answer gets one more try after `overloadWait` seconds when it said so quickly (503), none
-// when it took the request and never answered; then it is left alone for GeminiState.busyPause. Google counts
+// A model too busy to answer (503, or it took the request and never answered) is never asked again for that
+// request: it is left alone for GeminiState.busyPause and the next model, if any, takes over. Google counts
 // requests a busy model took, so asking again and again only used up the day's requests (25–26 Nov 2026).
+// Same as the Mac app; `overloadRetries` stays for tests only.
 import { GeminiError, limitText } from './errors.js';
 
 export const FREE_TIER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
@@ -13,7 +14,7 @@ export const STUDY_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemin
 export const LITE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
 export class ModelRouter {
-  constructor({ models = FREE_TIER_MODELS, state = null, overloadRetries = 1, overloadWait = 30, maxQuotaWait = 70, quotaWaits = 2,
+  constructor({ models = FREE_TIER_MODELS, state = null, overloadRetries = 0, overloadWait = 30, maxQuotaWait = 70, quotaWaits = 2,
     fallsBackOnBadRequest = false, sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)) } = {}) {
     Object.assign(this, { models, state, overloadRetries, overloadWait, maxQuotaWait, quotaWaits, fallsBackOnBadRequest, sleep });
   }

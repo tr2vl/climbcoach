@@ -131,6 +131,7 @@ export const WARM_UPS = {
   targetPriority: 'In the Practice Range, switch between bots behind a barrier and the ones you can reach.',
   ultEconomy: 'Decide now: your next charged ult goes in the first seconds of the next fight.',
   heroMechanics: 'Pick one item of your hero\'s checklist and practise it for 3 minutes in the Practice Range.',
+  objectivePlay: 'Before you queue: on your first map, name the cover next to the objective you\'ll contest overtime from.',
 };
 
 export function habitProgressText(list) {
@@ -222,12 +223,72 @@ export function habitReel(habitID, matches) {
   });
 }
 
-export function habitCheckSummary(run, habits) {
+/** The report's habit checks per habit: the one you train first, then a learned habit rechecked. */
+export function habitCheckGroups(run, habits) {
   const checks = habitChecksOf(run);
-  if (!checks.length) return null;
-  const habitID = checks[0].habitID;
-  const moments = checks.filter((c) => c.habitID === habitID);
-  const done = moments.filter((c) => c.done).length;
-  return { title: (habits ?? []).find((h) => h.id === habitID)?.title ?? 'Your habit', moments, done,
-    resultText: `Done in ${done} of ${moments.length} moments where it came up.` };
+  const ids = [...new Set(checks.map((c) => c.habitID))];
+  return ids.map((habitID) => {
+    const moments = checks.filter((c) => c.habitID === habitID);
+    const done = moments.filter((c) => c.done).length;
+    return { title: (habits ?? []).find((h) => h.id === habitID)?.title ?? 'Your habit', isRecheck: moments.some((c) => c.isRecheck), moments, done,
+      resultText: `Done in ${done} of ${moments.length} moments where it came up.` };
+  }).sort((a, b) => Number(a.isRecheck) - Number(b.isRecheck));
 }
+
+/** The check of the habit you train (rechecks of learned habits are separate). */
+export const habitCheckSummary = (run, habits) => habitCheckGroups(run, habits).find((g) => !g.isRecheck) ?? null;
+
+// ---------- Rechecking learned habits (port of HabitRecheck) ----------
+
+/**
+ * Learned habits are checked again now and then: every 10 analysed matches, the learned habit that has waited longest
+ * rides along in one report as a second habit check (only in the specialist that owns its category). Falling below
+ * 70 % in its last 2 rechecks means it slipped, and Training suggests training it again.
+ */
+export const RECHECK = { every: 10, slipsBeforeSuggesting: 2 };
+
+/**
+ * The learned habit to recheck in a report of a match played at `date`: when 10 analysed matches (this one included)
+ * were played since the last recheck, or since the first habit was learned. The one that waited longest goes first.
+ * @param {{id: string, endedAt: string, lastChecked: string|null}[]} learned
+ */
+export function recheckDue(learned, analysedDates, date) {
+  if (!learned.length) return null;
+  const time = (d) => new Date(d).getTime();
+  const checked = learned.map((l) => l.lastChecked).filter(Boolean).map(time);
+  const anchor = checked.length ? Math.max(...checked) : Math.min(...learned.map((l) => time(l.endedAt)));
+  const since = analysedDates.map(time).filter((d) => d > anchor && d < time(date)).length + 1;
+  if (since < RECHECK.every) return null;
+  return [...learned].sort((a, b) => time(a.lastChecked ?? a.endedAt) - time(b.lastChecked ?? b.endedAt))[0].id;
+}
+
+/** True when the last 2 counted rechecks were all below the goal. */
+export function hasSlipped(rechecks) {
+  const counted = rechecks.filter((r) => r.total >= HABIT.minimumMoments);
+  if (counted.length < RECHECK.slipsBeforeSuggesting) return false;
+  return counted.slice(-RECHECK.slipsBeforeSuggesting).every((r) => r.done / r.total < HABIT.goal);
+}
+
+/** The learned habits with when each was last checked again (not one you're training again right now). */
+export function learnedForRecheck(habits, matches) {
+  const training = activeHabit(habits)?.title;
+  return habitHistory(habits).filter((h) => h.endReason === 'learned' && h.title !== training).map((habit) => {
+    const rechecks = habitMatches(habit.id, matches).filter((m) => new Date(m.playedAt) > new Date(habit.endedAt));
+    return { habit, learned: { id: habit.id, endedAt: habit.endedAt, lastChecked: rechecks.at(-1)?.playedAt ?? null }, rechecks };
+  });
+}
+
+/** The learned habit to recheck in the report of `match`, as the prompt sees it. */
+export function recheckBrief(habits, matches, match) {
+  if (match.isReference) return null;
+  const learned = learnedForRecheck(habits, matches);
+  const analysed = matches.filter((m) => !m.isReference && latestCompletedRun(m)).map((m) => m.playedAt);
+  const id = recheckDue(learned.map((l) => l.learned), analysed, match.playedAt);
+  const habit = learned.find((l) => l.habit.id === id)?.habit;
+  return habit ? { id: habit.id, card: habitCard(habit), recent: [] } : null;
+}
+
+/** Learned habits that slipped in their last rechecks, with those rechecks' results. */
+export const slippedHabits = (habits, matches) => learnedForRecheck(habits, matches)
+  .filter((l) => hasSlipped(l.rechecks.map((m) => m.result)))
+  .map((l) => ({ habit: l.habit, rechecks: l.rechecks }));

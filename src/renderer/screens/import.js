@@ -1,5 +1,6 @@
 // Import: a match from a video file you already have (console captures, clips you recorded yourself).
 import { formatTimestamp } from '../../shared/rubric.js';
+import { uploadProblem } from '../../shared/upload.js';
 import { button, h, panel, screen, sectionTitle } from '../ui.js';
 import { matchForm } from './reports.js';
 
@@ -38,6 +39,7 @@ export function importScreen(app) {
     ui.info = await probe(file.url);
     app.refresh();
   };
+  const problem = ui.file ? uploadProblem({ path: ui.file.path, sizeBytes: ui.file.sizeBytes }) : null;
   const save = async () => {
     const { replayCode, playedAt, ...rest } = draft;
     const match = await app.climb.matches.add({
@@ -55,12 +57,15 @@ export function importScreen(app) {
         h('div', { class: 'grow' }, h('div', { class: 'heading' }, ui.file.name),
           h('div', { class: 'caption' }, ui.info ? `${formatTimestamp(ui.info.durationSeconds)} · ${ui.info.width}×${ui.info.height} · ${Math.round(ui.file.sizeBytes / 1e6)} MB` : 'This file can\'t be played here, so ClimbCoach can\'t analyse it. MP4 (H.264) works best.')),
         button('Pick another', pick))
+        : null,
+    problem ? h('div', { style: { color: 'var(--warning)' } }, problem) : null,
+    ui.file ? null
         : h('div', { class: 'row' }, button('Pick a video file', pick, { kind: 'accent' }), h('span', { class: 'caption' }, 'A whole match, ideally 1080p, with the end screen and your Tab scoreboard in it.'))),
     panel({}, sectionTitle('Match'),
       h('div', { class: 'field', style: { maxWidth: '240px' } }, h('label', {}, 'Played at'),
         h('input', { class: 'input', type: 'datetime-local', value: draft.playedAt, oninput: (e) => { draft.playedAt = e.target.value; } })),
       matchForm(app, draft)),
     h('div', { class: 'row' },
-      button(ui.file ? 'Save and analyse' : 'Save without video', save, { kind: 'accent', disabled: Boolean(ui.file && !ui.info) }),
+      button(ui.file ? 'Save and analyse' : 'Save without video', save, { kind: 'accent', disabled: Boolean(ui.file && (!ui.info || problem)) }),
       h('span', { class: 'caption' }, ui.file ? 'The analysis starts by itself; you can keep using the app.' : 'Without a video there is nothing to analyse; the match still counts for your win rates.')));
 }

@@ -2,6 +2,9 @@
 import { coachAvatar } from '../coach.js';
 import { button, h, icon, panel, sectionTitle } from '../ui.js';
 import { formatTimestamp } from '../../shared/rubric.js';
+import { notebookEntries, notebookProblems, preMatchBriefing } from '../../shared/notebook.js';
+import { honestMatches, played, sessionWarnings } from '../../shared/sessions.js';
+import { activeHabit, cue } from '../../shared/training.js';
 
 const WINDOW_NAMES = { battlenet: 'Overwatch', steam: 'Overwatch', geforcenow: 'GeForce NOW', xcloud: 'browser' };
 
@@ -34,7 +37,7 @@ export function recordPanel(app) {
           h('div', {}, button('OK', () => recording?.dismiss())))));
     default:
       return panel({ accent: 'var(--orange)' }, sectionTitle('Live match'),
-        h('div', { class: 'muted' }, `Start any time before the match. ClimbCoach records the ${windowName} window, stops at the end screen, and fills in map, hero, result and length by itself. Press Tab once near the end so your scoreboard is read too. Nothing appears in the game; the report comes after the match.`),
+        h('div', { class: 'muted' }, `Start any time before the match. ClimbCoach records the ${windowName} window (or your whole screen, for fullscreen), stops at the end screen, and fills in map, hero, result and length by itself. Press Tab once near the end so your scoreboard is read too. Nothing appears in the game; the report comes after the match.`),
         h('div', { class: 'row' },
           h('button', { class: 'btn accent', 'data-tour': 'record', onclick: () => recording?.pick() ?? app.toast('Recording works in the Windows app.') }, icon('record', 16), 'Record a match'),
           quota));
@@ -45,12 +48,19 @@ function pickPanel(app, windowName) {
   const status = app.recordingStatus;
   const sources = status.sources ?? [];
   const sound = app.ui.recordSound ?? app.settings.prefs?.recordSound ?? true;
-  return panel({ accent: 'var(--orange)' }, sectionTitle(`Pick the ${windowName} window`, button('Cancel', () => app.rec.cancel(), { kind: 'link' })),
+  const hasGameWindow = sources.some((s) => s.isGame);
+  const note = status.hiddenGame
+    ? `${status.hiddenGame} is running, but Windows doesn't offer its window to other apps: in fullscreen it's minimised while you're here, and a game started as administrator is hidden from them. Pick Whole screen: it records the game in fullscreen too.`
+    : hasGameWindow ? `Playing in fullscreen? Pick Whole screen instead of the window, or set ${windowName} to Borderless windowed (Options → Video → Display mode).`
+      : `${windowName} isn't running. Start it and press Refresh, or pick Whole screen.`;
+  return panel({ accent: 'var(--orange)' }, sectionTitle(`Pick the ${windowName} window or your screen`, button('Cancel', () => app.rec.cancel(), { kind: 'link' })),
+    h('div', { class: status.hiddenGame ? '' : 'caption', style: status.hiddenGame ? { color: 'var(--warning)' } : {} }, note),
     sources.length ? h('div', { class: 'grid-2', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' } }, sources.map((source) => h('button', {
       class: 'option', onclick: () => app.rec.start(source.id, { sound, windowName: source.name, killFeed: Boolean(app.settings.profile.inGameName?.trim()) }),
     }, source.thumbnail ? h('img', { src: source.thumbnail, alt: '', style: { width: '100%', aspectRatio: '16 / 9', objectFit: 'cover', background: '#000' } }) : null,
-    h('span', { class: 'option-title', style: { fontSize: '13px' } }, source.name))))
-      : h('div', { class: 'muted' }, `No windows found. Start ${windowName} first, then press Refresh.`),
+    h('span', { class: 'option-title', style: { fontSize: '13px' } }, source.name),
+    source.kind === 'screen' ? h('span', { class: 'caption' }, 'Records everything on this screen. Works with fullscreen games.') : null)))
+      : h('div', { class: 'muted' }, 'Windows offered nothing to record. Press Refresh.'),
     h('div', { class: 'row' },
       button('Refresh', () => app.rec.pick()),
       h('label', { class: 'row', style: { cursor: 'pointer', gap: '8px' } },
@@ -75,5 +85,26 @@ function livePanel(app, status) {
         h('div', { class: 'caption' }, status.windowName ?? ''),
         status.endScreen ? h('div', { style: { color: 'var(--success)' } }, `${status.endScreen === 'win' ? 'Victory' : status.endScreen === 'loss' ? 'Defeat' : 'End'} screen detected, stopping in a few seconds.`)
           : h('div', { class: 'caption' }, 'Play normally. Nothing is shown in the game. The recording stops at the end screen, or press Stop.'),
-        h('div', {}, button('Stop recording', () => app.rec.stop(), { kind: 'accent danger' })))));
+        h('div', {}, button('Stop recording', () => app.rec.stop(), { kind: 'accent danger' })),
+        status.endScreen ? null : briefingBox(app, status))));
+}
+
+/** The briefing beside a live recording: habit cue and session warning first, map notes from hero select on. */
+function briefingBox(app, status) {
+  const matches = app.data.matches;
+  const habit = activeHabit(app.data.habits);
+  const problems = status.mapKey ? notebookProblems(notebookEntries(status.mapKey, matches)) : [];
+  const b = preMatchBriefing({
+    habit: habit ? { title: habit.title, cue: cue(habit) } : null,
+    warnings: sessionWarnings(played(matches), honestMatches(matches), new Date(status.startedAt)),
+    mapKey: status.mapKey ?? null, heroSelectSeen: Boolean(status.heroSelectSeen), problems, note: app.data.mapNotes?.[status.mapKey]?.text ?? '',
+  });
+  return h('div', { class: 'stack', style: { gap: '8px', padding: '12px', background: 'var(--surface-raised, rgba(255,255,255,0.04))', clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))' } },
+    h('div', { class: 'overline' }, 'Before this match'),
+    b.habitTitle ? h('div', { class: 'stack', style: { gap: '2px' } }, h('div', { class: 'heading' }, `Habit: ${b.habitTitle}`), b.cue ? h('div', {}, b.cue) : null) : null,
+    b.warnings.map((line) => h('div', { class: 'row top', style: { color: 'var(--danger)', gap: '8px' } }, icon('alert', 16), h('span', {}, line))),
+    b.mapName && (b.mapLines.length || b.note) ? h('div', { class: 'overline', style: { color: 'var(--orange)' } }, b.mapName.toUpperCase()) : null,
+    b.mapLines.map((line) => h('div', { class: 'row top', style: { gap: '8px' } }, icon('maps', 16), h('span', {}, line))),
+    b.note ? h('div', { class: 'row top', style: { gap: '8px' } }, icon('bulb', 16), h('span', {}, `Your note: ${b.note}`)) : null,
+    b.mapStatus ? h('div', { class: 'caption' }, b.mapStatus) : null);
 }

@@ -7,7 +7,8 @@ import path from 'node:path';
 import { desktopCapturer } from 'electron';
 import { hero } from '../shared/catalog.js';
 import { gameMap } from '../shared/catalog.js';
-import { fromCrop, HudTracker, KILL_FEED_REGION } from '../shared/hud.js';
+import { fromCrop, HudTracker, isHeroSelect, KILL_FEED_REGION } from '../shared/hud.js';
+import { pickList, runningGames } from './sources.js';
 import { trimRecording } from './trim.js';
 
 const stamp = (date) => date.toISOString().slice(0, 16).replace('T', ' ').replace(':', '-');
@@ -25,13 +26,15 @@ export class Recorder {
     this.notify(status);
   }
 
-  /** Windows you can record, with small previews. */
+  /** Windows and whole screens you can record, with small previews. */
   async pick() {
-    const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
-    const list = sources.filter((s) => s.name && !/ClimbCoach/i.test(s.name))
-      .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL() }))
-      .sort((a, b) => Number(/overwatch|geforce now/i.test(b.name)) - Number(/overwatch|geforce now/i.test(a.name)));
-    this.#set({ state: 'picking', sources: list });
+    const [found, games] = await Promise.all([
+      desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false }),
+      runningGames(),
+    ]);
+    const sources = found.map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL() }));
+    const { sources: list, hiddenGame } = pickList(sources, games);
+    this.#set({ state: 'picking', sources: list, hiddenGame });
     return list;
   }
 
@@ -43,7 +46,7 @@ export class Recorder {
 
   async displayMediaSource() {
     if (!this.chosen) return null;
-    const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+    const sources = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 0, height: 0 } });
     return sources.find((s) => s.id === this.chosen.sourceId) ?? null;
   }
 
@@ -59,7 +62,8 @@ export class Recorder {
     const file = path.join(this.paths.videos, `ClimbCoach ${stamp(startedAt)}.${extension}`);
     this.session = { file, stream: fs.createWriteStream(file), startedAt, size: 0, width, height, hud: new HudTracker(), ocrBusy: false,
       frameDir: fs.mkdtempSync(path.join(this.paths.screenshots, 'frames-')), scoreboard: null, heroStill: null };
-    this.#set({ state: 'recording', startedAt: startedAt.toISOString(), windowName: this.chosen?.windowName ?? '', sizeBytes: 0, endScreen: null });
+    this.#set({ state: 'recording', startedAt: startedAt.toISOString(), windowName: this.chosen?.windowName ?? '', sizeBytes: 0, endScreen: null,
+      heroSelectSeen: false, mapKey: null });
   }
 
   chunk(buffer) {
@@ -90,6 +94,12 @@ export class Recorder {
         feed = fromCrop(await this.ocr.read(feedFile), KILL_FEED_REGION);
       }
       const changes = s.hud.feed(texts, time, { feed, playerName });
+      // The briefing in the recording panel: hero select spotted, and the first map read (hero select or the Tab scoreboard).
+      if (this.status.state === 'recording') {
+        const heroSelectSeen = this.status.heroSelectSeen || isHeroSelect(texts);
+        const mapKey = this.status.mapKey ?? s.hud.facts.mapKey ?? null;
+        if (heroSelectSeen !== this.status.heroSelectSeen || mapKey !== this.status.mapKey) this.#set({ ...this.status, heroSelectSeen, mapKey, sizeBytes: s.size });
+      }
       // Keep the frames worth keeping: your hero at hero select, and the latest scoreboard.
       if (changes.heroSelect) s.heroStill = this.#keep(file, s.heroStill);
       if (changes.scoreboard) s.scoreboard = this.#keep(file, s.scoreboard);

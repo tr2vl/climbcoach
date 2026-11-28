@@ -2,10 +2,10 @@
 import { capitalize, gameMap, HEROES, heroName, MAPS, modeName, RANK_TIERS, rankText, roleName, ROLES } from '../../shared/catalog.js';
 import { categoryScores, deathsOf, findingsOf, heroLine, latestCompletedRun, matchTitle, runsOf, STAT_FIELDS, strengthsOf, topMistakes } from '../../shared/match.js';
 import { COMPARISON_NOTE, compareMatch } from '../../shared/progress.js';
-import { categoryName, formatTimestamp, scoreBand } from '../../shared/rubric.js';
-import { habitCheckSummary } from '../../shared/training.js';
+import { categoryName, formatTimestamp, parseTimestamp, scoreBand } from '../../shared/rubric.js';
+import { habitCheckGroups } from '../../shared/training.js';
 import { coachAvatar, coachSays } from '../coach.js';
-import { analysisLine, analysisMood, categoryScoreRow, dateTime, emptyState, findingCard, killerPicker, matchRow, resultTag, scoreColor, timestampButton, videoPlayer } from '../components.js';
+import { analysisLine, analysisMood, categoryScoreRow, dateTime, emptyState, findingCard, killerPicker, matchRow, resultTag, scoreColor, timestampButton, videoCheckTag, videoPlayer } from '../components.js';
 import { button, h, icon, panel, screen, sectionTitle, tag } from '../ui.js';
 
 export function reportsScreen(app) {
@@ -96,18 +96,50 @@ function analysisPanel(app, match) {
           { title: 'gemini-3.8-flash or Flash Lite write the report now; their judgment is less reliable' }),
         button('Don\'t analyse', () => app.climb.analysis.dequeue(match.id), { kind: 'link' })));
   }
-  if (run && !ui.showStart) return reportView(app, match, run);
+  if (run && !ui.showStart && !showsNewerFailure(app, match)) return reportView(app, match, run);
   return startPanel(app, match);
+}
+
+/** The newest try, when it failed (e.g. Gemini was too busy). */
+const lastFailureOf = (match) => (runsOf(match)[0]?.status === 'failed' ? runsOf(match)[0] : null);
+
+/** A try that failed after the last report is shown instead of the older report until you go back to it. */
+function showsNewerFailure(app, match) {
+  const failure = lastFailureOf(match);
+  return Boolean(failure) && app.ui.reports.dismissedFailure !== failure.id;
+}
+
+async function startAnalysis(app, match, options) {
+  const ui = app.ui.reports;
+  try {
+    const result = await app.climb.analysis.start(match.id, options);
+    ui.showStart = false;
+    if (result.queued) app.toast('Queued for the best model\'s daily reset.');
+  } catch (error) { app.toast(error.message); }
+}
+
+/** Gemini 4 Hydrogen was too busy and is left alone for a while: the weaker models can write the report now. */
+function busyNotice(app, match, mode) {
+  const until = app.analysis.bestBusyUntil ? new Date(app.analysis.bestBusyUntil) : null;
+  if (!until || until <= new Date()) return null;
+  const time = until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return h('div', { class: 'stack', style: { gap: '6px' } },
+    h('div', { style: { color: 'var(--warning)' } }, `⏳ Gemini 4 Hydrogen is too busy right now. ClimbCoach asks it again from ${time}, so a busy model doesn't use up your free requests.`),
+    app.analysis.weakerFree
+      ? [h('div', {}, button('Run now with a weaker model', () => startAnalysis(app, match, { mode, allowFallback: true }))),
+        h('div', { class: 'caption' }, 'gemini-3.8-flash or Flash Lite write the report now. Their judgment is less reliable, and the report\'s scores stay out of your trend lines.')]
+      : h('div', { class: 'caption' }, 'The weaker models are busy or out of free requests too. Try again later.'));
 }
 
 function startPanel(app, match) {
   const ui = app.ui.reports;
-  const lastFailure = runsOf(match)[0]?.status === 'failed' ? runsOf(match)[0] : null;
+  const lastFailure = lastFailureOf(match);
   const mode = ui.mode ?? 'lean';
   const minutes = Math.round((match.video?.range ? match.video.range.end - match.video.range.start : match.video?.durationSeconds ?? 0) / 60);
   return panel({ accent: 'var(--blue)' }, sectionTitle('Coach report'),
     lastFailure && !ui.showStart ? h('div', { class: 'row top' }, coachAvatar('puzzled', 60),
       h('div', { class: 'stack grow', style: { gap: '4px' } }, h('div', { class: 'heading', style: { color: 'var(--danger)' } }, 'The last analysis failed'), h('div', { class: 'muted' }, lastFailure.errorMessage ?? 'Unknown error.'))) : null,
+    match.video ? busyNotice(app, match, mode) : null,
     match.video ? h('div', { class: 'stack', style: { gap: '8px' } },
       h('div', { class: 'row' },
         h('div', { class: 'segmented' },
@@ -117,14 +149,8 @@ function startPanel(app, match) {
       h('div', { class: 'caption' }, 'The video is uploaded to Google\'s Gemini API (free tier). Google may use free-tier content to improve its products. The upload is deleted by Google after 48 h.'))
       : h('div', { class: 'muted' }, 'Attach a video or record the match to analyse it.'),
     h('div', { class: 'row' },
-      button(latestCompletedRun(match) ? 'Analyse again' : 'Analyse match', async () => {
-        try {
-          const result = await app.climb.analysis.start(match.id, { mode });
-          ui.showStart = false;
-          if (result.queued) app.toast('Queued for the best model\'s daily reset.');
-        } catch (error) { app.toast(error.message); }
-      }, { kind: 'accent', disabled: !match.video }),
-      ui.showStart ? button('Back to report', () => { ui.showStart = false; app.refresh(); }) : null));
+      button(latestCompletedRun(match) ? 'Analyse again' : 'Analyse match', () => startAnalysis(app, match, { mode }), { kind: 'accent', disabled: !match.video }),
+      latestCompletedRun(match) ? button('Back to report', () => { ui.showStart = false; ui.dismissedFailure = lastFailure?.id ?? null; app.refresh(); }) : null));
 }
 
 // ---------- The report ----------
@@ -137,7 +163,9 @@ export function reportView(app, match, sourceRun) {
   const run = { ...sourceRun, isReference: match.isReference };
   const ui = app.ui.reports;
   const comparison = compareMatch(match, run, app.data.matches);
-  const habit = habitCheckSummary(run, app.data.habits);
+  const habits = habitCheckGroups(run, app.data.habits);
+  const story = run.matchStory;
+  const swap = run.swap;
   const top = topMistakes(run);
   const strengths = strengthsOf(run);
   return [
@@ -148,22 +176,34 @@ export function reportView(app, match, sourceRun) {
         h('div', { class: 'caption' }, run.overallScore != null ? scoreBand(run.overallScore) : 'Too few categories assessable')),
       h('div', { class: 'stack grow', style: { gap: '8px' } }, sectionTitle('Coach report'), h('div', {}, run.summary ?? '')))),
     comparison && !comparison.isEmpty ? section(`Compared with ${comparison.basis}`, 'var(--blue)', comparisonRows(comparison)) : null,
-    habit ? section(`Habit check · ${habit.title}`, 'var(--orange)',
+    habits.map((habit) => section(`${habit.isRecheck ? 'Recheck of a learned habit' : 'Habit check'} · ${habit.title}`, habit.isRecheck ? 'var(--blue)' : 'var(--orange)',
       h('div', { class: 'heading', style: { color: habit.done * 10 >= habit.moments.length * 7 ? 'var(--success)' : 'var(--text)' } }, habit.resultText),
       habit.moments.map((m) => h('div', { class: 'row' }, timestampButton(app, m.timestamp),
         h('span', { style: { color: m.done ? 'var(--success)' : 'var(--danger)' }, 'aria-label': m.done ? 'Done' : 'Missed' }, m.done ? '✓' : '✗'), h('span', {}, m.evidence))),
-      h('div', { class: 'caption' }, 'Habit checks never change a score.')) : null,
+      h('div', { class: 'caption' }, 'Habit checks never change a score.'))),
     top.length ? section('3 costliest mistakes', 'var(--orange)', top.map((f, i) => findingCard(app, run, f, i + 1))) : null,
     strengths.length ? section(match.isReference ? 'What they did right' : 'What you did right', 'var(--success)', strengths.map((f) => findingCard(app, run, f))) : null,
     run.drillTitle ? section('Drill for your next session', 'var(--blue)', h('div', { class: 'heading' }, run.drillTitle),
-      h('ol', { class: 'steps-list' }, (run.drillSteps ?? []).map((step) => h('li', {}, h('span', {}, step))))) : null,
+      h('ol', { class: 'steps-list' }, (run.drillSteps ?? []).map((step) => h('li', {}, h('span', {}, step)))),
+      // Guides Learn found for this report's top mistake and swap advice, at the moment that teaches it.
+      (app.learn?.guides?.[run.id] ?? []).map((guide) => h('div', { class: 'stack', style: { gap: '2px' } },
+        button(`Watch: ${guide.title} at ${formatTimestamp(guide.timestamp)}`, () => app.climb.open(`https://www.youtube.com/watch?v=${guide.videoID}&t=${Math.floor(guide.timestamp)}s`), { kind: 'link' }),
+        h('div', { class: 'caption' }, guide.reason)))) : null,
     section('Category scores', null, h('div', { class: 'grid-2' }, categoryScores(run).map((score) => categoryScoreRow(score, match.heroKeys ?? [])))),
     deathsOf(run).length ? section('Death review', 'var(--warning)', deathsOf(run).map((death) => h('div', { class: 'row top' },
       timestampButton(app, death.timestamp),
       tag(death.cause, death.avoidable === 'yes' ? 'var(--danger)' : 'var(--text-2)'),
-      h('div', { class: 'stack grow', style: { gap: '3px' } },
-        h('div', { class: 'row', style: { gap: '10px' } }, h('span', { class: 'caption' }, `Avoidable: ${death.avoidable}${death.isFirstDeathOfFight ? ' · first death of the fight' : ''}`), killerPicker(app, run, death)),
+      h('div', { class: 'stack grow', style: { gap: '3px', minWidth: 0 } },
+        h('div', { class: 'row', style: { gap: '10px', flexWrap: 'wrap' } }, h('span', { class: 'caption' }, `Avoidable: ${death.avoidable}${death.isFirstDeathOfFight ? ' · first death of the fight' : ''}`
+          + (death.source === 'hud' ? ' · found by your HUD, missed by the AI scout' : '')), killerPicker(app, run, death), videoCheckTag(death.verification, death.verificationNote)),
         h('div', {}, death.whatToDoInstead))))) : null,
+    story && (story.fights.length || story.patterns.length) ? section('Match story', 'var(--blue)',
+      story.patterns.map((p) => h('div', {}, `▸ ${p.text}`)),
+      story.fights.map((f) => h('div', { class: 'row top' }, timestampButton(app, parseTimestamp(f.decidingMoment) ?? 0),
+        tag(`Fight ${f.fight} · ${f.outcome}`, f.outcome === 'won' ? 'var(--success)' : f.outcome === 'lost' ? 'var(--danger)' : 'var(--text-2)'),
+        h('span', {}, f.myPart)))) : null,
+    swap && swap.verdict !== 'unclear' ? section('Hero choice', null, h('div', { class: 'heading' }, swapHeadline(swap)),
+      swap.reasons.map((r) => h('div', { class: 'row top' }, timestampButton(app, parseTimestamp(r.timestamp) ?? 0), h('span', {}, r.text)))) : null,
     panel({}, timeline(app, match, run)),
     h('div', { class: 'stack', style: { gap: '6px' } },
       h('div', { class: 'row' },
@@ -172,6 +212,12 @@ export function reportView(app, match, sourceRun) {
         button('Analyse again…', () => { ui.showStart = true; app.refresh(); })),
       run.validationIssues?.length ? h('details', {}, h('summary', {}, 'Validator corrections'), h('div', { class: 'caption', style: { whiteSpace: 'pre-wrap', userSelect: 'text' } }, run.validationIssues.join('\n'))) : null),
   ];
+}
+
+export function swapHeadline(swap) {
+  if (swap.verdict === 'stay') return 'Staying on your hero was right for this match.';
+  if (swap.verdict === 'swap') return `Swap to ${swap.hero}${swap.at ? ` around ${swap.at}` : ''}.${swap.worthLearning ? ' It isn\'t in your hero pool: worth learning for matchups like this.' : ''}`;
+  return 'No clear hero-choice advice for this match.';
 }
 
 export function comparisonRows(comparison) {

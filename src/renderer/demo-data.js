@@ -49,15 +49,17 @@ export function sampleData(profile) {
   const matches = [];
   for (let i = 0; i < 10; i += 1) {
     const playedAt = new Date(Date.now() - (6 - i * 0.55) * 24 * HOUR - (i % 3) * HOUR).toISOString();
-    const map = MAPS[(i * 7) % MAPS.length];
+    // Three matches on Route 66, so the map notebook has problems that come back.
+    const map = [2, 5, 8].includes(i) ? MAPS.find((m) => m.key === 'route-66') : MAPS[(i * 7) % MAPS.length];
     const heroKeys = [pool[i % pool.length]];
     const result = ['loss', 'win', 'loss', 'loss', 'win', 'win', 'loss', 'win', 'loss', 'win'][i];
     const base = 2.6 + i * 0.12;
-    const scores = CATEGORIES.map((category, c) => ({ category, score: Math.max(1, Math.min(10, Math.round(base + [0.8, 0.2, -0.9, 0.3, 0.5, -0.2, -0.4, 0, -0.6, 0.4][c] + (rnd() - 0.5)))),
+    const scores = CATEGORIES.map((category, c) => ({ category, score: Math.max(1, Math.min(10, Math.round(base + [0.8, 0.2, -0.9, 0.3, 0.5, -0.2, -0.4, 0, -0.6, 0.4, -0.3][c] + (rnd() - 0.5)))),
       confidence: c === 6 ? 'medium' : 'high', rationale: 'Example rationale: matches the anchor at the timestamps the specialist listed.' }));
     const categories = ['positioning', 'positioning', 'engagement', 'gameSense', 'aim', 'deathQuality', 'cooldowns'];
     const findings = categories.slice(0, 4 + (i % 3)).map((category, f) => ({ id: id('f'), category, timestamp: 60 + f * 95 + i * 3, evidence: pick(MISTAKES[category]),
-      confidence: f === 5 ? 'low' : 'high', kind: 'mistake', impact: [5, 4, 4, 3, 3, 2, 2][f], fix: FIXES[category], topRank: f < 3 ? f + 1 : 0, isDisputed: false, disputeNote: null }));
+      confidence: f === 5 ? 'low' : 'high', kind: 'mistake', impact: [5, 4, 4, 3, 3, 2, 2][f], fix: FIXES[category], topRank: f < 3 ? f + 1 : 0, isDisputed: false, disputeNote: null,
+      verification: f < 3 ? 'confirmed' : f === 3 ? 'unclear' : null, verificationNote: f < 4 ? 'Example: what the head coach saw on the clip.' : null }));
     if (i >= 6) {
       findings.push({ id: id('f'), category: 'aim', timestamp: 410, evidence: 'Example strength: tracked a strafing target for a full magazine and finished the kill.', confidence: 'high', kind: 'strength', impact: 3, fix: null, topRank: 0, isDisputed: false, disputeNote: null });
       findings.push({ id: id('f'), category: 'aim', timestamp: 530, evidence: 'Example strength: pre-aimed the doorway at head height and won the first shot.', confidence: 'high', kind: 'strength', impact: 2, fix: null, topRank: 0, isDisputed: false, disputeNote: null });
@@ -65,7 +67,8 @@ export function sampleData(profile) {
     const deathCount = 5 - (i > 6 ? 2 : i > 3 ? 1 : 0);
     const deaths = Array.from({ length: deathCount }, (_, d) => ({ id: id('d'), timestamp: 75 + d * 120 + i * 2, cause: ['positioning', 'positioning', 'awareness', 'timing', 'positioning'][d],
       avoidable: d === 3 ? 'unclear' : 'yes', isFirstDeathOfFight: d % 2 === 0, killerHeroKey: d === 4 ? null : enemies[(i + d) % enemies.length], confidence: 'high',
-      whatToDoInstead: FIXES[{ positioning: 'positioning', awareness: 'gameSense', timing: 'engagement' }[['positioning', 'positioning', 'awareness', 'timing', 'positioning'][d]]] }));
+      whatToDoInstead: FIXES[{ positioning: 'positioning', awareness: 'gameSense', timing: 'engagement' }[['positioning', 'positioning', 'awareness', 'timing', 'positioning'][d]]],
+      verification: d === 3 ? 'unclear' : 'confirmed', verificationNote: 'Example: what the head coach saw on the clip.', source: d === 2 ? 'hud' : 'both' }));
     const checks = i >= 5 ? Array.from({ length: habitRates[i - 5][1] }, (_, c) => ({ habitID: habit.id, timestamp: 80 + c * 110, done: c < habitRates[i - 5][0],
       evidence: c < habitRates[i - 5][0] ? 'Example: waited behind cover until the enemy shot at your tank, then peeked.' : 'Example: walked through the choke first; the enemy\'s first shots went at you.' })) : [];
     const overall = Math.round((scores.reduce((s, x) => s + x.score, 0) / scores.length) * 10) / 10;
@@ -73,7 +76,11 @@ export function sampleData(profile) {
       id: id('m'), createdAt: playedAt, playedAt, replayCode: null, patchLabel: null, mapKey: map.key, mode: map.modes[0], queue: 'competitive', role, result, rank, heroKeys,
       stats: { eliminations: 8 + i, assists: 3, deaths: deathCount + 1, damage: 5200 + i * 310, healing: 0, mitigation: 0, durationSeconds: 600 + i * 20 },
       notes: '', focusAdherence: null, isReference: false, screenshots: [], video: null, fights: [],
-      runs: [{ id: id('r'), engine: 'gemini', modelID: i === 9 ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen', rubricVersion: '1.4', promptVersion: 'p5w-lean',
+      runs: [{ id: id('r'), engine: 'gemini', modelID: i === 9 ? 'gemini-4-hydrogen, gemini-3.8-flash' : 'gemini-4-hydrogen', rubricVersion: '1.5', promptVersion: 'p10w-lean',
+        matchStory: i >= 7 ? { fights: [{ fight: 1, outcome: 'lost', myPart: 'Example: you walked through the choke first and died before your tank arrived.', decidingMoment: '1:15' },
+          { fight: 2, outcome: 'won', myPart: 'Example: you waited for the shield and took the high ground behind it.', decidingMoment: '6:50' }],
+        patterns: [{ text: 'Example: You died first in 3 of 5 fights where someone died (60 %).', factIds: ['N3'] }] } : null,
+        swap: i >= 7 ? { verdict: 'swap', hero: 'Cassidy', worthLearning: true, at: '4:10', reasons: [{ timestamp: '4:10', text: 'Example: the enemy Tracer killed you twice from behind on the second point.' }] } : null,
         startedAt: new Date(new Date(playedAt).getTime() + 0.3 * HOUR).toISOString(), finishedAt: playedAt, status: 'completed', errorMessage: null, requestCount: 5,
         inputTokens: 251_000, outputTokens: 14_000, overallScore: overall,
         summary: 'Example report: you lost the fights in their first seconds by being seen first on the choke (1:15), which put your team 4v5. When you waited for your tank (6:50) the fight went your way.',

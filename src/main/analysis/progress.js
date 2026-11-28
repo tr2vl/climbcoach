@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { encodeRequest } from '../gemini/request.js';
 import { readJSON, writeJSON } from '../jsonfile.js';
+import { isVideoPartRefusal } from './specialists.js';
 
 /** Answers older than this are asked for again. */
 export const KEEP_FOR = 3 * 86_400_000;
@@ -83,7 +84,9 @@ export class ResumableEngine {
 
 /** True when the report stopped because Gemini took no more requests (busy, limits, no connection). */
 export function stoppedByGemini(error) {
-  if (['overloaded', 'noAnswer', 'quotaExceeded', 'noFreeModel', 'server'].includes(error?.kind)) return true;
+  if (['overloaded', 'noAnswer', 'quotaExceeded', 'noFreeModel', 'server', 'connection'].includes(error?.kind)) return true;
+  // Gemini refused this many clips in one request: the next try sends fewer, so the parts already done stay.
+  if (error?.kind === 'badRequest' && isVideoPartRefusal(error.detailMessage)) return true;
   // fetch() failed before Google answered: no connection.
   return error instanceof TypeError && /fetch failed/i.test(error.message);
 }

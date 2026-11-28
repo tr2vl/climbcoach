@@ -79,6 +79,19 @@ export class GeminiState {
     this.#save();
   }
 
+  /**
+   * How many clips of the uploaded video one request may hold: the 30 tested on the Mac, or Gemini's documented 10
+   * once Gemini refused more (remembered).
+   */
+  videoPartLimit() {
+    return this.data.videoPartLimit > 0 ? this.data.videoPartLimit : 30;
+  }
+
+  lowerVideoPartLimit() {
+    this.data.videoPartLimit = 10;
+    this.#save();
+  }
+
   /** When a model that was too busy may be asked again, if that's still ahead. */
   busyUntil(model, now = new Date()) {
     const until = this.data.busyUntil[model];

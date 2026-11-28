@@ -259,7 +259,7 @@ export function getStarted({ climb, settings, onFinish }) {
         h('div', { class: 'heading' }, onConsole ? 'How your matches get to me' : 'How recording works'),
         h('div', {}, onConsole
           ? 'Your PC can\'t record a console. Capture your match with your console\'s capture feature or a capture card, then import the video file.'
-          : `Before each match you press Record and pick the ${windowName} window. That's all you do.`)),
+          : `Before each match you press Record and pick the ${windowName} window, or Whole screen if you play in fullscreen. That's all you do.`)),
       onConsole ? panel({},
         sectionTitle('Importing a match'),
         h('ul', { class: 'steps-list' },

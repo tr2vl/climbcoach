@@ -6,7 +6,7 @@ export const BUSY_PAUSE_MINUTES = 20;
 export class GeminiError extends Error {
   /**
    * @param {string} kind invalidKey | quotaExceeded | noFreeModel | accountRefused | searchNotFree | overloaded | noAnswer |
-   *   modelUnavailable | badRequest | server | fileProcessingFailed | blocked | malformedResponse | cancelled
+   *   modelUnavailable | badRequest | server | fileProcessingFailed | blocked | malformedResponse | cancelled | connection
    */
   constructor(kind, details = {}) {
     super(GeminiError.describe(kind, details));
@@ -40,7 +40,13 @@ export class GeminiError extends Error {
       case 'modelUnavailable': return `Model not available: ${d.message}`;
       case 'badRequest': return `Gemini rejected the request: ${d.message}`;
       case 'server': return `Gemini error ${d.status}: ${d.message}`;
-      case 'fileProcessingFailed': return `Gemini couldn't process the uploaded video (${d.name}).`;
+      case 'fileProcessingFailed':
+        if (d.timedOut) return 'Gemini was still processing the uploaded video after 10 minutes. Try again in a few minutes.';
+        return `Gemini couldn't process the uploaded video${d.reason ? `. Google says: "${short(d.reason)}"` : ' and gave no reason'}. `
+          + 'Gemini reads MP4 videos with H.264 best; if this file is in another format, convert it to MP4 and import that.';
+      case 'connection':
+        return `${d.during === 'upload' ? 'The upload to Gemini broke off' : 'ClimbCoach couldn\'t reach Gemini'}${d.code ? ` (${d.code})` : ''}. `
+          + 'Check your internet connection and try again.';
       case 'blocked': return `Gemini blocked the response (${d.reason}).`;
       case 'malformedResponse': return `Gemini returned something unexpected: ${d.detail}`;
       case 'cancelled': return 'Cancelled.';
@@ -81,10 +87,10 @@ export function quotaLimit(quotaID, value) {
   };
 }
 
-const short = (text) => {
+function short(text) {
   const line = String(text).split('\n')[0];
   return line.length > 220 ? `${line.slice(0, 220)}…` : line;
-};
+}
 
 /** Maps an error response body from the Gemini API. */
 export function errorFromResponse(status, bodyText) {

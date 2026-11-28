@@ -102,6 +102,23 @@ export class Meta {
     this.notify(this.view());
   }
 
+  /**
+   * The kits of the heroes played, for the hero mechanics prompt: cached ones, and a played hero without a cached kit
+   * is fetched from OverFast once (not a Gemini request).
+   */
+  async kitsFor(heroKeys, now = new Date()) {
+    let fetched = false;
+    for (const hero of heroKeys.filter((h) => !this.kits.kits[h])) {
+      try {
+        this.kits.kits[hero] = await this.client.heroKit(hero);
+        this.kits.fetchedAt[hero] = now.toISOString();
+        fetched = true;
+      } catch { /* the checklist alone, then */ }
+    }
+    if (fetched && this.kitFile) writeJSON(this.kitFile, this.kits);
+    return Object.fromEntries(heroKeys.filter((h) => this.kits.kits[h]).map((h) => [h, { kit: this.kits.kits[h], fetchedAt: this.kits.fetchedAt[h] ?? null }]));
+  }
+
   async refreshIfStale() {
     const query = this.defaultQuery();
     if (this.isStale(query)) await this.refreshStats(query);

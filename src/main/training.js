@@ -1,6 +1,6 @@
 // The habit you train, one at a time, stored in the database (port of TrainingStore).
 import crypto from 'node:crypto';
-import { activeHabit, habitMatches, isLearned, learnedTitles, rankStruggles, struggleSamples } from '../shared/training.js';
+import { activeHabit, habitCard, habitMatches, isLearned, learnedTitles, rankStruggles, struggleSamples } from '../shared/training.js';
 
 export class Training {
   constructor(db) {
@@ -27,6 +27,13 @@ export class Training {
   #end(habit, reason, now) {
     habit.endedAt = now.toISOString();
     habit.endReason = reason;
+  }
+
+  /** Trains a learned habit again (the current one, if any, ends as swapped). */
+  reactivate(habitID, reason, now = new Date()) {
+    const habit = this.habits.find((h) => h.id === habitID);
+    if (!habit) return null;
+    return this.start({ card: habitCard(habit), reason, source: 'category' }, now);
   }
 
   /** Picks a habit when there is none, and moves on when the current one is learned. */

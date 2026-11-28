@@ -30,7 +30,7 @@ export function settingsScreen(app) {
       ['gemini', 'youtube'].map((kind) => keyRow(app, kind)),
       h('div', { class: 'caption' }, 'Stored on this PC only, encrypted with your Windows account. ClimbCoach never sends them anywhere except to Google with your own requests.')),
     panel({}, sectionTitle('Reports'),
-      toggle('Only Gemini 4 Hydrogen writes reports', 'Best judgment first: when its free requests are used up, reports wait for the daily reset instead of using a weaker model. You can still start one with a weaker model from the match.',
+      toggle('Only Gemini 4 Hydrogen writes reports', 'Best judgment first: when it\'s too busy or its free requests for the day are used up, a report doesn\'t switch to a weaker model by itself. You can still choose a weaker model for one report on the match.',
         prefs.reportsBestModelOnly ?? true, (v) => savePrefs({ reportsBestModelOnly: v })),
       usageTable(ui.usage)),
     panel({}, sectionTitle('Recording and clips'),

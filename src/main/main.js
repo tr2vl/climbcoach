@@ -12,6 +12,7 @@ import { Clips } from './clips.js';
 import { HudScanner } from './hudscan.js';
 import { Learn } from './learn.js';
 import { Meta } from './meta.js';
+import { Playstyles } from './playstyle.js';
 import { OcrWorker } from './ocr.js';
 import { applyRetention, Recorder } from './recorder.js';
 import { Settings } from './settings.js';
@@ -119,9 +120,11 @@ function createWindow() {
 }
 
 /** After a report: the coach updates your training, missing clips get cut, old recordings make room. */
-async function afterReport() {
+async function afterReport(matchID) {
   await refreshCoach();
   sendClipJobs();
+  // Learn looks for a guide to the top mistake (and the hero the swap coach suggests), when automatic studying is on.
+  services.learn.queueAfterReport(matchID).catch(() => {});
 }
 
 function sendClipJobs() {
@@ -206,6 +209,12 @@ function registerIPC() {
   handle('analysis:dequeue', (id) => analysis.dequeue(id));
 
   handle('training:refresh', () => refreshCoach());
+  handle('training:reactivate', (habitID) => {
+    const habit = services.training.reactivate(habitID, 'It slipped in its last rechecks, so you train it again.');
+    if (habit) send('training:update', { kind: 'started', title: habit.title });
+  });
+  handle('playstyle:view', () => services.playstyle.view());
+  handle('playstyle:write', (weekStart) => services.playstyle.write(weekStart));
   handle('training:start', (struggle) => {
     services.training.start(struggle);
     send('training:update', { kind: 'started', title: struggle.card.title });
@@ -257,10 +266,11 @@ app.whenReady().then(() => {
   services.training = new Training(db);
   services.learn = new Learn({ db, folder, keys, state, settings, notify: (view) => send('learn:changed', view) });
   services.meta = new Meta({ db, folder, settings, notify: (view) => send('meta:changed', view) });
+  services.playstyle = new Playstyles({ db, folder, keys, state, settings, notify: (view) => send('playstyle:changed', view) });
   services.ocr = new OcrWorker();
   // Imported videos get their HUD read before the report, like on the Mac (live recordings while you play).
   services.hudScan = new HudScanner({ ocr: services.ocr, send, folder: path.join(paths.screenshots, 'scans'), settings, mediaURL });
-  services.analysis = new AnalysisCenter({ db, folder, keys, state, settings, notify: (status) => send('analysis:changed', status), afterReport,
+  services.analysis = new AnalysisCenter({ db, folder, keys, state, settings, meta: services.meta, notify: (status) => send('analysis:changed', status), afterReport,
     scanHUD: (match, progress, signal) => services.hudScan.scan(match, progress, signal) });
   services.clips = new Clips(paths.clips);
   services.recorder = new Recorder({ paths, db, settings, analysis: services.analysis, ocr: services.ocr, notify: (status) => send('recording:changed', status) });
@@ -282,6 +292,8 @@ app.whenReady().then(() => {
     await services.meta.refreshIfStale().catch(() => {});
     await services.learn.refreshStale().catch(() => {});
     await services.learn.autoStudyIfDue().catch(() => {});
+    await services.playstyle.writeIfDue().catch(() => {});
+    await services.learn.processReportQueue().catch(() => {});
     sendClipJobs();
   }, 1500);
 });

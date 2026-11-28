@@ -42,6 +42,7 @@ export async function start(climb) {
     analysis: await climb.analysis.status(),
     learn: await climb.learn.view(),
     meta: await climb.meta.view(),
+    playstyle: (await climb.playstyle?.view?.()) ?? { reviews: {}, writing: null },
     trainingUpdate: null,
     recordingStatus: (await climb.recording?.status?.()) ?? { state: 'idle' },
     /** The kept clip of a death or habit moment, when there is one. */
@@ -97,6 +98,7 @@ export async function start(climb) {
   climb.analysis.onChange((status) => { app.analysis = status; dataChanged(); });
   climb.learn.onChange((view) => { app.learn = view; dataChanged(); });
   climb.meta.onChange((view) => { app.meta = view; dataChanged(); });
+  climb.playstyle?.onChange((view) => { app.playstyle = view; dataChanged(); });
   climb.training.onUpdate((update) => { app.trainingUpdate = update; dataChanged(); });
   climb.recording?.onChange((status) => { app.recordingStatus = status; renderShell({ quiet: true }); });
 

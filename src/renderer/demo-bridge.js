@@ -26,7 +26,7 @@ export function createDemoBridge() {
   let kitChanges = [];
   const jobs = {};
   const defaultQuery = () => { const p = read().profile; return metaQuery(p.roles.find((r) => r.rank)?.rank ?? null, p.region ?? 'europe', p.platform === 'console' ? 'console' : 'pc'); };
-  const analysis = () => ({ jobs, queue: [], resumesAt: new Date(Date.now() + 9 * 3600_000).toISOString(), requestsLeft: 15, reportsLeft: 3 });
+  const analysis = () => ({ jobs, queue: [], resumesAt: new Date(Date.now() + 9 * 3600_000).toISOString(), requestsLeft: 15, reportsLeft: 3, bestBusyUntil: new Date(Date.now() + 14 * 60_000).toISOString(), weakerFree: true });
   const metaView = () => ({ refreshing: false, error: null, kitChanges, kitsCheckedAt: new Date().toISOString(), defaultQuery: defaultQuery() });
   const changed = () => emit('data');
 
@@ -101,6 +101,16 @@ export function createDemoBridge() {
     },
     training: {
       refresh: async () => {},
+      reactivate: async (habitID) => {
+        const habit = data.habits.find((x) => x.id === habitID);
+        if (!habit) return;
+        const now = new Date().toISOString();
+        data.habits.filter((x) => !x.endedAt).forEach((x) => { x.endedAt = now; x.endReason = 'swapped'; });
+        const { id, startedAt, endedAt, endReason, ...card } = habit;
+        data.habits.push({ ...card, id: `habit-${Date.now()}`, reason: 'It slipped in its last rechecks, so you train it again.', startedAt: now, endedAt: null, endReason: null });
+        changed();
+        emit('training', { kind: 'started', title: habit.title });
+      },
       start: async (struggle) => {
         const now = new Date().toISOString();
         data.habits.filter((x) => !x.endedAt).forEach((x) => { x.endedAt = now; x.endReason = 'swapped'; });
@@ -129,8 +139,14 @@ export function createDemoBridge() {
       delete: async (drillID) => { data.drills = data.drills.filter((d) => d.id !== drillID); changed(); },
       practiced: async (drillID) => { const d = data.drills.find((x) => x.id === drillID); if (d) { d.practicedCount += 1; changed(); } },
     },
+    playstyle: {
+      view: async () => ({ reviews: {}, writing: null }),
+      write: async () => { throw new Error('The demo doesn\'t ask Gemini. In the Windows app this writes one text request on a flash model.'); },
+      onChange: () => {},
+    },
     recording: {
-      pick: async () => emit('recording', { state: 'picking', sources: [{ id: 'w1', name: 'Overwatch', thumbnail: null }, { id: 'w2', name: 'Discord', thumbnail: null }] }),
+      // As when fullscreen Overwatch is minimised while ClimbCoach is in front: Windows doesn't offer its window.
+      pick: async () => emit('recording', { state: 'picking', hiddenGame: 'Overwatch', sources: [{ id: 'screen:0:0', name: 'Whole screen', kind: 'screen', thumbnail: null }, { id: 'w2', name: 'Discord', kind: 'window', thumbnail: null }] }),
       cancel: async () => emit('recording', { state: 'idle' }),
       start: async (_source, options) => {
         emit('recording', { state: 'recording', startedAt: new Date().toISOString(), windowName: options.windowName, sizeBytes: 0 });

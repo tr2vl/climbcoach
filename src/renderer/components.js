@@ -62,6 +62,14 @@ export function timestampButton(app, seconds) {
 
 // ---------- Findings and scores ----------
 
+/** The head coach's check of a moment on video: "Checked on video" when confirmed, "Unclear on video" otherwise. */
+export function videoCheckTag(verdict, note) {
+  if (verdict !== 'confirmed' && verdict !== 'unclear') return null;
+  const element = tag(verdict === 'confirmed' ? 'Checked on video' : 'Unclear on video', verdict === 'confirmed' ? 'var(--success)' : 'var(--warning)');
+  if (note) element.title = `The head coach saw: ${note}`;
+  return element;
+}
+
 export function findingCard(app, run, finding, rank = null) {
   const disputed = finding.isDisputed;
   const ui = app.ui.dispute ?? (app.ui.dispute = {});
@@ -73,6 +81,7 @@ export function findingCard(app, run, finding, rank = null) {
         timestampButton(app, finding.timestamp),
         h('span', { class: 'caption', style: { fontWeight: 600 } }, categoryName(finding.category)),
         finding.kind === 'mistake' ? h('span', { class: 'caption' }, `Impact ${finding.impact}/5`) : null,
+        videoCheckTag(finding.verification, finding.verificationNote),
         h('div', { class: 'grow' }),
         run.isReference ? null : button(disputed ? 'Disputed · undo' : 'Dispute', () => {
           if (disputed) app.climb.reports.dispute(run.id, finding.id, null);
@@ -163,8 +172,9 @@ export function scoreChart(points, rolling, { height = 180 } = {}) {
   return h('svg', { viewBox: `0 0 ${width} ${height}`, class: 'chart', role: 'img', 'aria-label': `Overall score in your last ${points.length} matches` },
     grid,
     avg.length > 1 ? h('polyline', { points: avg.join(' '), fill: 'none', stroke: 'var(--orange)', 'stroke-width': 2 }) : null,
-    points.map((p, i) => h('circle', { cx: x(i), cy: y(p.score), r: 4, fill: 'var(--blue)', stroke: 'var(--surface)', 'stroke-width': 2 },
-      h('title', {}, `${dateOnly(p.date)}: ${p.score.toFixed(1)}`))),
+    // Hollow: a report a weaker model helped write, kept out of the trend line.
+    points.map((p, i) => h('circle', { cx: x(i), cy: y(p.score), r: 4, fill: p.best === false ? 'var(--surface)' : 'var(--blue)', stroke: p.best === false ? 'var(--blue)' : 'var(--surface)', 'stroke-width': 2 },
+      h('title', {}, `${dateOnly(p.date)}: ${p.score.toFixed(1)}${p.best === false ? ' (a weaker model helped write this report; not in the trend)' : ''}`))),
     points.length ? h('text', { x: x(points.length - 1), y: height - 6, 'text-anchor': 'end', fill: 'var(--text-2)', 'font-size': 10 }, dateOnly(points.at(-1).date)) : null,
     points.length > 1 ? h('text', { x: pad.left, y: height - 6, fill: 'var(--text-2)', 'font-size': 10 }, dateOnly(points[0].date)) : null);
 }

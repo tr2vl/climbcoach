@@ -119,5 +119,17 @@ export const HABIT_LIBRARY = {
       "Use your main ability as soon as it's back if a target is in range.",
       "After the match, check one fight where you only used primary fire."
     ]
+  },
+  "objectivePlay": {
+    "title": "On the objective together",
+    "trigger": "When the objective is contested in overtime, or your team is walking back from spawn",
+    "action": "Go onto the objective with at least one teammate, from cover, and stay on it instead of chasing a kill away from it",
+    "check": "You reach the objective with a teammate, and in overtime you are on it before the timer runs out",
+    "drill": [
+      "Before the match, find the cover next to each objective you can contest from.",
+      "After a death, wait at the edge for a teammate and walk on together.",
+      "When overtime starts, step onto the objective from that cover, even mid-fight.",
+      "After the match, check one overtime: were you on the objective?"
+    ]
   }
 };

@@ -11,7 +11,7 @@ export const DEATH_CAUSES = ['positioning', 'timing', 'cooldown', 'awareness', '
 /** A hero on the current roster, or "" when not clearly visible. */
 const killerHero = { type: 'string', enum: [...HEROES.map((h) => h.name), ''], description: 'Empty unless the killer\'s hero is clearly visible' };
 
-export function specialistSchema(categories, includesDeaths, includesHabit = false) {
+export function specialistSchema(categories, includesDeaths, includesHabit = false, habitTags = []) {
   const properties = {
     categories: { type: 'array', items: { type: 'object', properties: {
       category: strings(categories), assessable: { type: 'boolean' },
@@ -33,10 +33,16 @@ export function specialistSchema(categories, includesDeaths, includesHabit = fal
     required.push('deaths');
   }
   if (includesHabit) {
-    properties.habitChecks = { type: 'array', items: { type: 'object', properties: {
+    const item = { type: 'object', properties: {
       timestamp, done: { type: 'boolean', description: 'Whether the player did the habit at this moment' },
       evidence: { type: 'string', description: 'What is visible at that moment' },
-    }, required: ['timestamp', 'done', 'evidence'] } };
+    }, required: ['timestamp', 'done', 'evidence'] };
+    // With a learned habit rechecked, each entry says which habit it is about.
+    if (habitTags.includes('recheck')) {
+      item.properties.habit = strings(habitTags);
+      item.required.push('habit');
+    }
+    properties.habitChecks = { type: 'array', items: item };
     required.push('habitChecks');
   }
   return { type: 'object', properties, required };
@@ -59,7 +65,11 @@ export function scoutSchema(withScoreboard) {
     result: strings(['win', 'loss', 'draw', 'unknown']),
     heroes: { type: 'array', items: strings(HEROES.map((h) => h.name)), description: 'Heroes the player played, in order' },
     map: strings([...MAPS.map((m) => m.name), 'unknown']),
-  }, required: ['fights', 'deaths', 'eliminations', 'result', 'heroes', 'map'] };
+    enemyHeroes: { type: 'array', items: { type: 'object', properties: {
+      timestamp, heroes: { type: 'array', items: strings(HEROES.map((h) => h.name)), description: 'Enemy heroes clearly visible at that moment' },
+    }, required: ['timestamp', 'heroes'] } },
+    mySwaps: { type: 'array', items: { type: 'object', properties: { timestamp, hero: strings(HEROES.map((h) => h.name)) }, required: ['timestamp', 'hero'] } },
+  }, required: ['fights', 'deaths', 'eliminations', 'result', 'heroes', 'map', 'enemyHeroes', 'mySwaps'] };
   if (withScoreboard) {
     schema.properties.scoreboard = scoreboard;
     schema.required.push('scoreboard');
@@ -73,7 +83,26 @@ export const verdictSchema = { type: 'object', properties: {
   strengths: { type: 'array', items: { type: 'integer' } },
   drill: { type: 'object', properties: { title: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } } }, required: ['title', 'steps'] },
   contradictions: { type: 'array', items: { type: 'object', properties: { droppedFinding: { type: 'integer' }, reason: { type: 'string' } }, required: ['droppedFinding', 'reason'] } },
-}, required: ['summary', 'topMistakes', 'strengths', 'drill', 'contradictions'] };
+  verifications: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string', description: 'F<n> or D<n> as named before the clip' }, verdict: strings(['confirmed', 'rejected', 'unclear']),
+    saw: { type: 'string', description: 'What the video actually shows at that moment' },
+  }, required: ['id', 'verdict', 'saw'] } },
+  matchStory: { type: 'object', properties: {
+    fights: { type: 'array', items: { type: 'object', properties: {
+      fight: { type: 'integer', description: 'The fight\'s number from the list' }, outcome: strings(['won', 'lost', 'even', 'unclear']),
+      myPart: { type: 'string' }, decidingMoment: timestamp,
+    }, required: ['fight', 'outcome', 'myPart', 'decidingMoment'] } },
+    patterns: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, factIds: { type: 'array', items: { type: 'string' } } }, required: ['text', 'factIds'] } },
+  }, required: ['fights', 'patterns'] },
+  swap: { type: 'object', properties: {
+    verdict: strings(['stay', 'swap', 'unclear']), hero: { type: 'string', enum: [...HEROES.map((h) => h.name), ''] },
+    worthLearning: { type: 'boolean' }, at: { type: 'string', description: 'm:ss, or empty when staying' },
+    reasons: { type: 'array', items: { type: 'object', properties: { timestamp, text: { type: 'string' } }, required: ['timestamp', 'text'] } },
+  }, required: ['verdict', 'hero', 'worthLearning', 'at', 'reasons'] },
+  pairRulings: { type: 'array', items: { type: 'object', properties: {
+    pair: { type: 'string', description: 'P<n> as named before the clip' }, supported: { type: 'string', description: 'The F<n> the video supports, or both' }, reason: { type: 'string' },
+  }, required: ['pair', 'supported', 'reason'] } },
+}, required: ['summary', 'topMistakes', 'strengths', 'drill', 'contradictions', 'verifications', 'pairRulings', 'matchStory', 'swap'] };
 
 /** Parses Gemini's JSON answer (with or without a ``` fence). */
 export function decodeAnswer(text) {
@@ -106,6 +135,33 @@ export function scoutTimeline(answer, duration) {
     eliminations: (answer.eliminations ?? []).map(time).filter((t) => t != null),
     result: answer.result ?? 'unknown',
   };
+}
+
+const exactKey = (name) => {
+  const fold = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return HEROES.find((h) => fold(h.name) === fold(name))?.key ?? null;
+};
+
+/** Enemy heroes by moment: only roster heroes, at most 5 per moment, times inside the video. */
+export function scoutEnemies(answer, duration) {
+  return (answer.enemyHeroes ?? []).map((sighting) => {
+    const time = parseTimestamp(sighting.timestamp);
+    if (time == null || time > duration + 1) return null;
+    const keys = [...new Set((sighting.heroes ?? []).map(exactKey).filter(Boolean))].slice(0, 5);
+    return keys.length ? { time, heroKeys: keys } : null;
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
+}
+
+/** Your swaps in time order; a "swap" to the hero you already play is dropped. */
+export function scoutSwaps(answer, duration) {
+  const valid = (answer.mySwaps ?? []).map((swap) => {
+    const time = parseTimestamp(swap.timestamp);
+    const heroKey = exactKey(swap.hero);
+    return time != null && time <= duration + 1 && heroKey ? { time, heroKey } : null;
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
+  const result = [];
+  for (const swap of valid) if (result.at(-1)?.heroKey !== swap.heroKey) result.push(swap);
+  return result;
 }
 
 export const scoutHeroKeys = (answer) => [...new Set((answer.heroes ?? []).map(heroKeyFor).filter(Boolean))];
