@@ -9,11 +9,14 @@ const percent = (value) => `${Math.round(value * 100)} %`;
 
 // ---------- Honest stats ----------
 
-/** True when every request of the report ran on the best model. Only such reports draw score trend lines. */
-export function isBestModelOnly(run) {
-  const models = String(run?.modelID ?? '').split(',').map((m) => m.trim()).filter(Boolean);
-  return models.length > 0 && models.every((m) => m === BEST_MODEL);
+/** The one model every request of the report ran on; null when it used several, or none is recorded. */
+export function soleModel(run) {
+  const models = new Set(String(run?.modelID ?? '').split(',').map((m) => m.trim()).filter(Boolean));
+  return models.size === 1 ? [...models][0] : null;
 }
+
+/** True when every request of the report ran on the best model. */
+export const isBestModelOnly = (run) => soleModel(run) === BEST_MODEL;
 
 /**
  * A match's raw numbers (port of HonestStats.Match); null for reference matches (someone else's play). Who died first

@@ -1,10 +1,11 @@
 // Trends, sessions, the weekly report, the comparison with your recent matches and dispute stats.
 // Worked out on your PC from your saved reports, no AI. (Port of MatchSummary, TrendMath, SessionMath,
 // WeeklyDigest, FocusRules, MatchComparison and DisputeStats.)
-import { CATEGORIES, categoryName, confidenceRank, scoreBand } from './rubric.js';
-import { roleName } from './catalog.js';
+import { bandText, CATEGORIES, categoryName, confidenceRank, scoreBand, strengthMinimum } from './rubric.js';
+import { ladderValue, roleName } from './catalog.js';
 import { deathsOf, findingsOf, latestCompletedRun, topMistakes } from './match.js';
-import { isBestModelOnly } from './sessions.js';
+import { isBestModelOnly, soleModel } from './sessions.js';
+import { BEST_MODEL } from './training.js';
 
 export const WINDOW = 10;
 const time = (date) => new Date(date).getTime();
@@ -22,13 +23,15 @@ export function summarize(match, run = latestCompletedRun(match)) {
   return {
     id: match.id, playedAt: match.playedAt, heroKeys: match.heroKeys ?? [], mapKey: match.mapKey ?? null, result: match.result ?? 'unknown',
     overall: run.overallScore ?? null, scores,
-    // Only reports where every request ran on the best model draw score trend lines: scores from different models
-    // aren't comparable (a weaker model once gave flat 3s everywhere).
+    model: soleModel(run),
+    bestModelOnly: isBestModelOnly(run),
+    // In the score trend lines and averages: set by summaries() to whether averageModel wrote the whole report.
     best: isBestModelOnly(run),
     topMistakes: topMistakes(run).filter((f) => !f.isDisputed).map((f) => f.category),
     mistakeCategories: new Set(mistakes.map((f) => f.category)),
     deathCauses: deaths.map((d) => d.cause),
     role: match.role ?? null,
+    rank: match.rank ?? null,
     durationSeconds: match.stats?.durationSeconds ?? match.video?.matchDuration ?? match.video?.durationSeconds ?? null,
     deaths: match.stats?.deaths ?? null,
     reviewedDeaths: deaths.length,
@@ -37,7 +40,26 @@ export function summarize(match, run = latestCompletedRun(match)) {
   };
 }
 
-export const summaries = (matches) => matches.map((m) => summarize(m)).filter(Boolean);
+/** Every analysed match; `best` marks the reports that form the trend lines and averages (see averageModel). */
+export function summaries(matches) {
+  const list = matches.map((m) => summarize(m)).filter(Boolean);
+  const model = averageModel(list);
+  for (const s of list) s.best = model != null && s.model === model;
+  return list;
+}
+
+/**
+ * The model whose reports form the averages and trend lines (port of TrendMath.averageModel). Scores from different
+ * models aren't comparable (a weaker model once gave flat 3s everywhere), so only reports written entirely by one
+ * model count: the best model's once it has written 3 of them, before that the model that wrote the most, so the page
+ * isn't empty while the best model is too busy. Null when every report used several models.
+ */
+export function averageModel(list, minimum = 3) {
+  const counts = new Map();
+  for (const s of list) if (s.model) counts.set(s.model, (counts.get(s.model) ?? 0) + 1);
+  if ((counts.get(BEST_MODEL) ?? 0) >= minimum) return BEST_MODEL;
+  return [...counts].sort((a, b) => (b[1] - a[1]) || ((b[0] === BEST_MODEL) - (a[0] === BEST_MODEL)) || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+}
 
 // ---------- Trends ----------
 
@@ -60,9 +82,9 @@ export function trend(values, window = WINDOW) {
 }
 
 export const overallSeries = (list) => [...list].sort(byDate).filter((s) => s.overall != null).map((s) => ({ date: s.playedAt, score: s.overall, best: s.best }));
-/** The score trend: best-model reports only. */
+/** The score trend: the reports of averageModel only. */
 export const bestOverallSeries = (list) => overallSeries(list).filter((p) => p.best);
-/** The 10-match average at each point of a series, over its best-model points only (null where there aren't 3 yet). */
+/** The 10-match average at each point of a series, over its trend points only (null where there aren't 3 yet). */
 export function bestRolling(points, window = WINDOW, minimum = 3) {
   const values = [];
   return points.map((p) => {
@@ -164,17 +186,21 @@ export function weeklyDigest(list, date = new Date(), habit = null) {
     const values = week.map((s) => s.scores[category]).filter((v) => v != null);
     if (values.length >= 2) averages[category] = { average: mean(values), matches: values.length };
   }
-  const strong = Object.entries(averages).filter(([, a]) => a.average >= 5).sort((a, b) => b[1].average - a[1].average);
+  // A strength is one band above the lobbies played this week (the highest rank of the week), so it moves up as you climb.
+  const ranks = week.map((s) => s.rank).filter(Boolean);
+  const minimum = strengthMinimum(ranks.length ? ranks.reduce((a, b) => (ladderValue(b) > ladderValue(a) ? b : a)) : null);
+  const strong = Object.entries(averages).filter(([, a]) => a.average >= minimum).sort((a, b) => b[1].average - a[1].average);
   const doingRight = strong.length
     ? strong.map(([c, a]) => `${categoryName(c)} averaged ${format1(a.average)} over ${a.matches} matches (${scoreBand(a.average)}).`).join(' ')
-    : 'Nothing reached the 5–6 anchor this week.';
+    : `Nothing reached the ${bandText(minimum)} anchor this week.`;
   const sentences = [];
   const weakest = Object.entries(averages).sort((a, b) => a[1].average - b[1].average)[0];
   if (weakest) sentences.push(`${categoryName(weakest[0])} averaged ${format1(weakest[1].average)} over ${weakest[1].matches} matches (${scoreBand(weakest[1].average)}).`);
   const cause = deathCauses(week, week.length)[0];
   if (cause && cause.cause !== 'unknown') sentences.push(`${Math.round(cause.share * 100)} % of your deaths were ${cause.cause} deaths.`);
   const topCounts = new Map();
-  for (const c of week.flatMap((s) => s.topMistakes)) topCounts.set(c, (topCounts.get(c) ?? 0) + 1);
+  // Matches, not mistakes: a match can have the same category twice among its 3 costliest.
+  for (const c of week.flatMap((s) => [...new Set(s.topMistakes)])) topCounts.set(c, (topCounts.get(c) ?? 0) + 1);
   const top = [...topCounts].sort((a, b) => b[1] - a[1])[0];
   if (top && top[1] >= 2) sentences.push(`${categoryName(top[0])} was one of the 3 costliest mistakes in ${top[1]} of ${week.length} matches.`);
   const focus = [...topCounts].sort((a, b) => (b[1] - a[1]) || ((averages[a[0]]?.average ?? 10) - (averages[b[0]]?.average ?? 10)))[0]?.[0]

@@ -6,11 +6,10 @@ import { gameMap } from '../../shared/catalog.js';
 import { RUBRIC_VERSION } from '../../shared/rubric-text.js';
 import { hero } from '../../shared/catalog.js';
 import { swapInputs } from '../../shared/meta.js';
-import { habitBrief, recheckBrief } from '../../shared/training.js';
+import { EVERYDAY_MODELS, habitBrief, recheckBrief } from '../../shared/training.js';
 import { canShrink, UPLOAD_LIMIT_BYTES, uploadProblem } from '../../shared/upload.js';
 import { GeminiEngine } from '../gemini/engine.js';
 import { nextReset } from '../gemini/quota.js';
-import { FREE_TIER_MODELS } from '../gemini/router.js';
 import { readJSON, writeJSON } from '../jsonfile.js';
 import { runPipeline } from './pipeline.js';
 import { ReportProgress, ResumableEngine, stoppedByGemini, stoppedMessage } from './progress.js';
@@ -31,8 +30,9 @@ export class AnalysisCenter {
     this.pausedUntil = null;
   }
 
+  /** True when Gemini 4 Hydrogen was chosen for every report in Settings (off unless switched on). */
   get bestOnly() {
-    return this.settings.get().prefs?.reportsBestModelOnly ?? true;
+    return this.settings.get().prefs?.reportsBestModelOnly ?? false;
   }
 
   /** The best model's free requests left today by our own count; null on a paid key (no daily limit). */
@@ -59,9 +59,9 @@ export class AnalysisCenter {
     return this.bestOnly ? this.state.busyUntil(BEST_MODEL, now) : null;
   }
 
-  /** True when at least one weaker free model could take a report now: not busy, not at its daily limit. */
+  /** True when at least one everyday model could take a report now: not busy, not at its daily limit. */
   weakerModelFree(now = new Date()) {
-    return FREE_TIER_MODELS.filter((model) => model !== BEST_MODEL).some((model) => {
+    return EVERYDAY_MODELS.some((model) => {
       if (this.state.busyUntil(model, now) || this.state.exhaustedUntil(model, now)) return false;
       const limit = this.state.limit(model);
       return !limit || this.state.requestsToday(model, now) < limit.requestsPerDay;
@@ -144,7 +144,9 @@ export class AnalysisCenter {
     const job = { startedAt: new Date().toISOString(), progress: { step: shrink ? 'shrinking' : 'readingHUD', fraction: 0 }, controller };
     this.jobs.set(matchID, job);
     this.#changed();
-    const models = bestOnly ? [BEST_MODEL] : FREE_TIER_MODELS;
+    // Hydrogen only when it's chosen and no weaker model was asked for; Flash-Lite otherwise. Hydrogen's kept answers
+    // aren't reused by a Flash-Lite report, so the report stays one model's.
+    const models = bestOnly ? [BEST_MODEL] : EVERYDAY_MODELS;
     // Answers this report already got before it stopped are reused, so they aren't paid for twice.
     const kept = this.folder ? ReportProgress.forMatch(this.folder, matchID) : null;
     const gemini = this.makeEngine({ apiKey: key, models, state: this.state });

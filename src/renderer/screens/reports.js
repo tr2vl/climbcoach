@@ -93,7 +93,7 @@ function analysisPanel(app, match) {
         h('div', { class: 'caption' }, 'Gemini 4 Hydrogen\'s free requests for today are used up. This report starts by itself then, or the next time you open ClimbCoach after that, so it gets the best judgment.')),
       h('div', { class: 'row' },
         button('Run now with a weaker model', () => app.climb.analysis.start(match.id, { mode: queued.mode, allowFallback: true }).catch((e) => app.toast(e.message)),
-          { title: 'gemini-3.8-flash or Flash Lite write the report now; their judgment is less reliable' }),
+          { title: 'Gemini 3.5 Flash-Lite writes the report now; its judgment is less reliable' }),
         button('Don\'t analyse', () => app.climb.analysis.dequeue(match.id), { kind: 'link' })));
   }
   if (run && !ui.showStart && !showsNewerFailure(app, match)) return reportView(app, match, run);
@@ -127,8 +127,8 @@ function busyNotice(app, match, mode) {
     h('div', { style: { color: 'var(--warning)' } }, `⏳ Gemini 4 Hydrogen is too busy right now. ClimbCoach asks it again from ${time}, so a busy model doesn't use up your free requests.`),
     app.analysis.weakerFree
       ? [h('div', {}, button('Run now with a weaker model', () => startAnalysis(app, match, { mode, allowFallback: true }))),
-        h('div', { class: 'caption' }, 'gemini-3.8-flash or Flash Lite write the report now. Their judgment is less reliable, and the report\'s scores stay out of your trend lines.')]
-      : h('div', { class: 'caption' }, 'The weaker models are busy or out of free requests too. Try again later.'));
+        h('div', { class: 'caption' }, 'Gemini 3.5 Flash-Lite writes the report now. Its judgment is less reliable, and it answers every time.')]
+      : h('div', { class: 'caption' }, 'Flash-Lite is busy or out of free requests too. Try again later.'));
 }
 
 function startPanel(app, match) {

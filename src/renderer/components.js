@@ -175,7 +175,7 @@ export function scoreChart(points, rolling, { height = 180 } = {}) {
     avg.length > 1 ? h('polyline', { points: avg.join(' '), fill: 'none', stroke: 'var(--orange)', 'stroke-width': 2 }) : null,
     // Hollow: a report a weaker model helped write, kept out of the trend line.
     points.map((p, i) => h('circle', { cx: x(i), cy: y(p.score), r: 4, fill: p.best === false ? 'var(--surface)' : 'var(--blue)', stroke: p.best === false ? 'var(--blue)' : 'var(--surface)', 'stroke-width': 2 },
-      h('title', {}, `${dateOnly(p.date)}: ${p.score.toFixed(1)}${p.best === false ? ' (a weaker model helped write this report; not in the trend)' : ''}`))),
+      h('title', {}, `${dateOnly(p.date)}: ${p.score.toFixed(1)}${p.best === false ? ' (another model, or several, wrote this report; not in the trend)' : ''}`))),
     points.length ? h('text', { x: x(points.length - 1), y: height - 6, 'text-anchor': 'end', fill: 'var(--text-2)', 'font-size': 10 }, dateOnly(points.at(-1).date)) : null,
     points.length > 1 ? h('text', { x: pad.left, y: height - 6, fill: 'var(--text-2)', 'font-size': 10 }, dateOnly(points[0].date)) : null);
 }

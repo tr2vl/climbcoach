@@ -121,7 +121,7 @@ Group them into the player's most common mistakes: the same underlying error tha
 - category: the rubric category it belongs to
 - findings: the numbers of every finding that is this exact mistake (at least 2, from at least 2 matches)
 - search: a YouTube search for a guide that teaches the fix, with the hero name and "Overwatch", e.g. "Sierra when to peek guide Overwatch"
-- habit: the habit that replaces the mistake, at most 6 words, e.g. "Second through the door"
+- habit: the habit that replaces the mistake, at most 6 words, e.g. "Peek, shoot, step back"
 - when: the situation that triggers the mistake, as seen in the findings, e.g. "When a fight starts on a choke"
 - instead: the one concrete thing to do in that situation, with a position, a timing or a target, e.g. "Let your tank be shot at first, then peek from the pillar next to him". Not "use cover".
 - check: what a coach watching the recording sees when the player does it, e.g. "The enemy's first shots go at the tank, not at you"

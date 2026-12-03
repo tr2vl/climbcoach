@@ -1,7 +1,7 @@
 // Scout → specialists (one call at a time) → head coach (checks the video) → validator (port of AnalysisPipeline).
 import fs from 'node:fs';
 import { gameMap } from '../../shared/catalog.js';
-import { CATEGORIES, formatTimestamp } from '../../shared/rubric.js';
+import { CATEGORIES, formatTimestamp, trimFindings } from '../../shared/rubric.js';
 import { GeminiError } from '../gemini/errors.js';
 import { makeRequest, mimeTypeFor, part, wholeMatchFPS } from '../gemini/request.js';
 import * as prompts from './prompts.js';
@@ -175,7 +175,7 @@ async function specialistCall(engine, plan, context, timeline, remote, mime, who
     return tag === prompts.RECHECK_TAG ? { ...rest, habit: prompts.RECHECK_TAG } : rest;
   }).filter(Boolean);
   report.categories = report.categories.filter((c) => categories.includes(c.category));
-  report.findings = report.findings.filter((f) => categories.includes(f.category));
+  report.findings = trimFindings(report.findings.filter((f) => categories.includes(f.category)));
   let issues = [];
   if (plan.clips) ({ report, issues } = restrictToClips(report, plan.clips));
   return { report, issues, usage: call.result.usage, model: call.model };

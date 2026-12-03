@@ -7,6 +7,23 @@ import { deathsOf, findingsOf, habitChecksOf, latestCompletedRun, matchTitle } f
 import { CATEGORIES, categoryName } from './rubric.js';
 
 export const BEST_MODEL = 'gemini-4-hydrogen';
+/**
+ * The models that write reports unless Gemini 4 Hydrogen is chosen in Settings (port of ReportModelPolicy.everydayModels).
+ * On the free tier (29 Nov 2026) Gemini 3.5 Flash-Lite answered 85 of 85 requests, Gemini 4 Hydrogen 3 of 15 and
+ * Gemini 3.8 Flash 1 of 10, and a report needs 5 to 8 answers. A model that was too busy isn't asked again for a while,
+ * so one model nearly always writes the whole report and its scores stay comparable in the trend lines.
+ */
+export const EVERYDAY_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+/** "gemini-3.5-flash-lite" as people read it: "Gemini 3.5 Flash-Lite". */
+export function modelName(model) {
+  const parts = [];
+  for (const word of String(model).split('-')) {
+    if (word === 'lite' && parts.length) parts[parts.length - 1] += '-Lite';
+    else parts.push(word.charAt(0).toUpperCase() + word.slice(1));
+  }
+  return parts.join(' ');
+}
 
 export const libraryCard = (category) => ({ ...HABIT_LIBRARY[category], category, drill: [...HABIT_LIBRARY[category].drill] });
 
@@ -177,7 +194,8 @@ export function coachFacts(matches, habits, now = new Date()) {
 }
 
 /** What the coach points out, each with the numbers behind it and what he offers to do. */
-export function nudges(facts) {
+/** `reportsOnBestModel`: Gemini 4 Hydrogen was chosen for every report in Settings; only then a weaker model's report is worth a note. */
+export function nudges(facts, reportsOnBestModel = false) {
   const notes = [];
   if (facts.recentlyLearned) {
     const { title, next } = facts.recentlyLearned;
@@ -204,7 +222,7 @@ export function nudges(facts) {
     }
   }
   const report = facts.latestReport;
-  if (report?.videoExists && !report.model.includes(BEST_MODEL)) {
+  if (reportsOnBestModel && report?.videoExists && !report.model.includes(BEST_MODEL)) {
     notes.push({ id: `model-${report.matchID}`, text: 'Your newest report was written by a weaker model. Have it written again by Gemini 4 Hydrogen.',
       detail: `It came from ${report.model}. Weaker models give flatter scores and miss moments; the recording is still there, and a new report uses the same 5 free requests.`,
       actionTitle: 'Write it again', action: { kind: 'reanalyse', matchID: report.matchID } });

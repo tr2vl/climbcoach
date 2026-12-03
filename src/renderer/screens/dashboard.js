@@ -54,7 +54,7 @@ export function coachPanel(app) {
   const matches = app.data.matches;
   const habit = activeHabit(app.data.habits);
   const list = habit ? habitMatches(habit.id, matches) : [];
-  const notes = nudges(coachFacts(matches, app.data.habits));
+  const notes = nudges(coachFacts(matches, app.data.habits), app.settings.prefs?.reportsBestModelOnly ?? false);
   const newest = matches.filter((m) => !m.isReference && latestCompletedRun(m)).sort((a, b) => new Date(b.playedAt) - new Date(a.playedAt))[0];
   let lines = [];
   if (newest) {

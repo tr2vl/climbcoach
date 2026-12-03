@@ -1,15 +1,15 @@
 // Generated from the Mac app's HabitLibrary (Training/HabitCard.swift).
 export const HABIT_LIBRARY = {
   "positioning": {
-    "title": "Second through the door",
-    "trigger": "When a fight starts or your team walks into a choke",
-    "action": "Let your tank or another teammate be seen first, and peek only after the enemy has shot at them, from cover you can step back behind",
-    "check": "The enemy's first shots of the fight go at a teammate, not at you, and you have cover within a step",
+    "title": "Peek, shoot, step back",
+    "trigger": "When you fight from an angle the enemy can shoot",
+    "action": "Peek from cover you can step back behind, shoot until you've dealt damage or dropped to about half health, then step back and peek again from a different side",
+    "check": "Your peeks deal damage, and you are back behind cover before your health drops below half",
     "drill": [
-      "Before each fight, pick the cover you'll peek from and the cover you'll fall back to.",
-      "Count to two after the enemy first shoots at your tank, then peek.",
-      "If the enemy shoots at you first, step back behind your cover and wait for the next peek.",
-      "After the match, open the habit reel and watch one fight where you went in first."
+      "Before each fight, pick the cover you'll peek from and the side you'll peek from next.",
+      "Peek, shoot, and step back the moment you drop to about half health, even mid-duel.",
+      "Peek again from the other side of the cover, not the spot the enemy is aiming at.",
+      "After the match, watch one fight in the habit reel: did each peek deal damage before you stepped back?"
     ]
   },
   "deathQuality": {
@@ -85,14 +85,14 @@ export const HABIT_LIBRARY = {
     ]
   },
   "targetPriority": {
-    "title": "Shoot the squishy you can reach",
+    "title": "Hit what you can hit",
     "trigger": "When you can choose between targets",
-    "action": "Shoot the enemy support or damage hero you can hit, not the tank or the barrier",
-    "check": "Most of your shots in a fight go at an enemy support or damage hero you can reach",
+    "action": "Keep your shots on a target you can actually hit, the tank if nothing else is in reach, and switch the moment a support or damage hero is low, alone or close",
+    "check": "Your shots land, you don't shoot barriers, and you switch to a low or isolated squishy when one shows up",
     "drill": [
       "Before the match, name the enemy supports you'll look for.",
-      "When a barrier is up, move to an angle around it instead of shooting it.",
-      "Switch to a squishy as soon as one is in range.",
+      "When no squishy is in easy range, keep damage on the tank instead of chasing.",
+      "The moment a squishy is low, alone or close to you, switch to them and finish them.",
       "After the match, check how much of your damage went into barriers."
     ]
   },

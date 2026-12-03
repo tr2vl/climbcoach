@@ -1,7 +1,7 @@
 // Progress: your scores over time, recurring mistakes, deaths, heroes, sessions and the weekly report.
 import { heroName } from '../../shared/catalog.js';
-import { activeHabit } from '../../shared/training.js';
-import { bestOverallSeries, bestRolling, byHero, categoryAverages, deathCauses, disputeStats, overallSeries, recurringMistakes, summaries, trend, weekStart, weeklyDigest } from '../../shared/progress.js';
+import { activeHabit, BEST_MODEL, modelName } from '../../shared/training.js';
+import { averageModel, bestOverallSeries, bestRolling, byHero, categoryAverages, deathCauses, disputeStats, overallSeries, recurringMistakes, summaries, trend, weekStart, weeklyDigest } from '../../shared/progress.js';
 import { DROP_OFF, disagreements, dropOff, gameRows, honestByHero, honestMatches, honestValues, longestLossStreak, played, sessions, streakRows, TILT_STREAK } from '../../shared/sessions.js';
 import { categoryName, scoreBand } from '../../shared/rubric.js';
 import { bar, emptyState, percent, scoreChart, scoreColor } from '../components.js';
@@ -14,8 +14,9 @@ export function progressScreen(app) {
     return screen('Progress', subtitle, panel({}, emptyState('progress', 'No analysed matches yet', 'Trends start with your first report. Record a match from the Dashboard; the analysis runs by itself.', 'Go to Dashboard (Ctrl+1)', () => app.navigate('dashboard'))));
   }
   const series = overallSeries(list);
-  // Score trends use only reports where every request ran on Gemini 4 Hydrogen: scores from different models aren't comparable.
+  // Score trends use only reports written entirely by one model (averageModel): scores from different models aren't comparable.
   const best = list.filter((s) => s.best);
+  const model = averageModel(list);
   const t = trend(bestOverallSeries(list).map((p) => p.score));
   const averages = categoryAverages(best);
   const hollow = series.some((p) => !p.best);
@@ -25,17 +26,17 @@ export function progressScreen(app) {
   return screen('Progress', subtitle,
     h('div', { class: 'stat-tiles' },
       statTile('Analysed matches', String(list.length)),
-      statTile('Last 10 average', t ? t.recent.toFixed(1) : '–', t ? `${arrow[t.direction]}${t.previous != null ? ` (from ${t.previous.toFixed(1)})` : ''}` : null),
+      statTile('Last 10 average', t ? t.recent.toFixed(1) : '–', t ? `${arrow[t.direction]}${t.previous != null ? ` (from ${t.previous.toFixed(1)})` : ''}${model && model !== BEST_MODEL ? `, ${modelName(model)} reports` : ''}` : null),
       ranked[0] ? statTile('Best category', categoryName(ranked[0][0]), ranked[0][1].toFixed(1)) : null,
       ranked.at(-1) ? statTile('Weakest category', categoryName(ranked.at(-1)[0]), ranked.at(-1)[1].toFixed(1)) : null),
     panel({ accent: 'var(--orange)' }, sectionTitle('Overall score', h('span', { class: 'caption' }, 'Dots: each match · Line: 10-match average')),
       series.length ? scoreChart(series, bestRolling(series)) : h('div', { class: 'muted' }, 'No overall score yet: too few categories were assessable.'),
-      hollow ? h('div', { class: 'caption' }, 'Hollow dots: a weaker model helped write that report. They stay out of the line, the averages and the category scores, because scores from different models aren\'t comparable.') : null),
-    panel({}, sectionTitle('Categories, last 10 best-model reports'),
+      hollow || (model && model !== BEST_MODEL) ? h('div', { class: 'caption' }, averageNote(list, model)) : null),
+    panel({}, sectionTitle(model && model !== BEST_MODEL ? `Categories, last 10 ${modelName(model)} reports` : 'Categories, last 10 reports'),
       ranked.length ? h('div', { class: 'grid-2' }, ranked.map(([category, value]) => h('div', { class: 'stack', style: { gap: '4px' } },
         h('div', { class: 'row' }, h('span', { class: 'heading grow' }, categoryName(category)), h('span', { class: 'heading', style: { color: scoreColor(value) } }, value.toFixed(1))),
         bar(value / 10, scoreColor(value)), h('div', { class: 'caption' }, scoreBand(value)))))
-        : h('div', { class: 'muted' }, 'No report written by Gemini 4 Hydrogen alone yet. Category scores start with the first one.')),
+        : h('div', { class: 'muted' }, 'No report written by a single model yet. Category scores start with the first one.')),
     honestPanel(app),
     recurringPanel(list),
     deathsPanel(list),
@@ -43,6 +44,17 @@ export function progressScreen(app) {
     sessionsPanel(app),
     weeklyPanel(app, list, habit),
     disputesPanel(app));
+}
+
+/** Which reports the averages use, and why the hollow dots don't count (port of ProgressScreen.averageNote). */
+function averageNote(list, model) {
+  const best = modelName(BEST_MODEL);
+  if (!model) return 'Every report so far was written by more than one model, so there is no average yet. Scores from different models don\'t compare.';
+  if (model === BEST_MODEL) return `Hollow dots: reports written partly or entirely by another model. Scores from different models don't compare, so only reports written entirely by ${best} form the line, the averages and the category scores.`;
+  const bestCount = list.filter((s) => s.bestModelOnly).length;
+  const used = list.filter((s) => s.best).length;
+  return `${best} has written ${bestCount} whole report${bestCount === 1 ? '' : 's'} so far, so the averages use your ${used} reports from ${modelName(model)} until it has written 3. `
+    + 'Hollow dots: reports by another model or by several, left out because scores from different models don\'t compare.';
 }
 
 function recurringPanel(list) {
@@ -133,7 +145,7 @@ function weeklyPanel(app, list, habit) {
     sectionTitle(`This week · since ${digest.weekStart.toLocaleDateString([], { day: 'numeric', month: 'short' })}`,
       h('span', { class: 'caption' }, `${digest.matches} analysed · ${digest.wins} W · ${digest.losses} L${digest.averageOverall != null ? ` · average ${digest.averageOverall.toFixed(1)}` : ''}${digest.previousAverage != null ? ` (last week ${digest.previousAverage.toFixed(1)})` : ''}`)),
     block('What went right', digest.doingRight), block('What went wrong', digest.doingWrong), block('Fix next', digest.fixNext),
-    h('div', { class: 'caption' }, 'Worked out on this PC from your reports, with no AI. Praise only where a category reached the 5–6 anchor.'),
+    h('div', { class: 'caption' }, 'Worked out on this PC from your reports, with no AI. Praise only where a category reached the band above your lobbies.'),
     playstyleSection(app, digest),
     previousPlaystyle(app));
 }

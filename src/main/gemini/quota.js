@@ -155,7 +155,12 @@ export class GeminiState {
     return this.data.usage.filter((e) => e.day === day).sort((a, b) => a.model.localeCompare(b.model));
   }
 
+  /**
+   * Requests that count against the day's free limit: answered ones plus the ones refused as too busy, which Google
+   * counted too (26 Nov 2026: 20 used up with only 3 answers).
+   */
   requestsToday(model, now = new Date()) {
-    return this.today(now).find((e) => e.model === model)?.requests ?? 0;
+    const entry = this.today(now).find((e) => e.model === model);
+    return entry ? entry.requests + (entry.unanswered ?? 0) : 0;
   }
 }

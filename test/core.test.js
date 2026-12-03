@@ -185,9 +185,9 @@ test('only the group that owns the habit checks it, with no extra request', asyn
   const head = engine.requests.find((r) => r.system.startsWith('You are the head coach')).system;
   assert.ok(head.includes('This match: done in 1 of 2 checked moments (1:10 missed, 2:05 done).'));
   assert.ok(head.includes('Earlier matches, oldest first: 1 of 6, 2 of 5.'));
-  assert.ok(head.includes('title "Second through the door"'));
+  assert.ok(head.includes('title "Peek, shoot, step back"'));
   assert.equal(checksHabit(['positioning'], { ...withHabit, isReference: true }), false);
-  assert.ok(!drillTask({ ...withHabit, isReference: true }).includes('Second through the door'));
+  assert.ok(!drillTask({ ...withHabit, isReference: true }).includes('Peek, shoot, step back'));
 });
 
 test('a recording that wasn\'t cut sends only the match range', async () => {
@@ -292,7 +292,7 @@ test('a report that stopped halfway only asks for the missing parts', async () =
   try {
     const video = path.join(folder, 'match.mp4');
     fs.writeFileSync(video, 'x');
-    // Passes the first `answers` requests to the fake as Hydrogen's answers, then is too busy.
+    // Passes the first `answers` requests to the fake as Flash-Lite's answers (the default report model), then is too busy.
     class BusyAfter {
       constructor(answers) { Object.assign(this, { left: answers, fake: new FakeEngine(), prompts: [] }); }
       upload() { return this.fake.upload(); }
@@ -301,7 +301,7 @@ test('a report that stopped halfway only asks for the missing parts', async () =
         this.prompts.push(request.system.slice(0, 30));
         this.left -= 1;
         if (this.left < 0) throw new GeminiError('noAnswer', { minutes: 8 });
-        return { result: (await this.fake.generate(request)).result, model: 'gemini-4-hydrogen' };
+        return { result: (await this.fake.generate(request)).result, model: 'gemini-3.5-flash-lite' };
       }
     }
     const engines = [new BusyAfter(2), new BusyAfter(99)];
@@ -394,7 +394,7 @@ test('deaths outweigh average scores when picking the struggle', () => {
     { deaths: [{ cause: 'positioning', first: true }], mistakes: [{ category: 'positioning', impact: 4, isTop: true }] },
   ];
   const ranked = rankStruggles(samples);
-  assert.equal(ranked[0].card.title, 'Second through the door');
+  assert.equal(ranked[0].card.title, 'Peek, shoot, step back');
   assert.equal(ranked[0].cost, 19);
   assert.equal(ranked[0].reason, '3 of your 4 deaths in the last 2 matches were positioning deaths, 2 of them the first death of a fight. The reports found 1 positioning mistake, 1 among the costliest of their match.');
   assert.deepEqual(rankStruggles(samples.slice(0, 1)), []);
@@ -404,7 +404,7 @@ test('the coach picks a habit, then moves on once it is learned', () => {
   const db = new Database(null);
   for (const hour of [0, 1, 2]) addAnalysed(db, hour, { deaths: [{ cause: 'positioning', isFirstDeathOfFight: true }, { cause: 'awareness' }] });
   const training = new Training(db);
-  assert.deepEqual(training.refresh(), { kind: 'started', title: 'Second through the door' });
+  assert.deepEqual(training.refresh(), { kind: 'started', title: 'Peek, shoot, step back' });
   const habit = db.data.habits[0];
   assert.match(habit.reason, /^3 of your 6 deaths in the last 3 matches were positioning deaths/);
   assert.deepEqual(training.refresh(), { kind: 'unchanged' });
@@ -414,7 +414,7 @@ test('the coach picks a habit, then moves on once it is learned', () => {
   addAnalysed(db, 12, { checks: check(7, 10) });
   assert.deepEqual(habitBrief(db.data.habits, db.data.matches, at(20)).recent, [{ done: 3, total: 4 }, { done: 4, total: 5 }, { done: 7, total: 10 }]);
   assert.equal(habitStreak(habitMatches(habit.id, db.data.matches)), 3);
-  assert.deepEqual(training.refresh(), { kind: 'learned', title: 'Second through the door', next: 'Check the flank after every pick' });
+  assert.deepEqual(training.refresh(), { kind: 'learned', title: 'Peek, shoot, step back', next: 'Check the flank after every pick' });
 });
 
 test('a habit with no progress after 5 matches is stalled', () => {
@@ -427,12 +427,14 @@ test('a habit with no progress after 5 matches is stalled', () => {
 test('nudges come with their numbers', () => {
   const facts = { matches: 9, deaths: 53, killers: [...Array(9).fill('sierra'), ...Array(5).fill('kiriko'), ...Array(33).fill('moira')],
     latestReport: { matchID: 'm', model: 'gemini-3.5-flash-lite', videoExists: true }, habitTitle: null, habitMatches: [], recentlyLearned: null };
-  const notes = nudges(facts);
+  const notes = nudges(facts, true);
   const killer = notes.find((n) => n.id.startsWith('killer-'));
   assert.equal(killer.detail, 'Moira killed you 33 times in your last 9 analysed matches: 70 % of the 47 deaths with a known killer.');
   assert.deepEqual(killer.action, { kind: 'study', query: 'how to play against Moira Overwatch' });
   assert.ok(notes.some((n) => n.action?.kind === 'reanalyse'));
-  assert.deepEqual(nudges({ ...facts, killers: ['sierra', 'sierra', 'sierra', 'sierra', 'kiriko'], latestReport: { ...facts.latestReport, model: 'gemini-4-hydrogen' } }), []);
+  // Flash-Lite writes reports by default: no note asking for Hydrogen unless it was chosen in Settings.
+  assert.ok(!nudges(facts).some((n) => n.action?.kind === 'reanalyse'));
+  assert.deepEqual(nudges({ ...facts, killers: ['sierra', 'sierra', 'sierra', 'sierra', 'kiriko'], latestReport: { ...facts.latestReport, model: 'gemini-4-hydrogen' } }, true), []);
 });
 
 test('comparison with your last matches', () => {
@@ -494,14 +496,14 @@ test('the Markdown export lists every section', async () => {
   const match = data.matches[8];
   const text = markdown(reportDocument(match, match.runs[0], data.matches, data.habits));
   assert.ok(text.startsWith('# '));
-  for (const heading of ['## Overall', '## Compared with your last 5 Damage matches', '## Habit check: Second through the door', '## 3 costliest mistakes', '## Category scores', '## Death review']) {
+  for (const heading of ['## Overall', '## Compared with your last 5 Damage matches', '## Habit check: Peek, shoot, step back', '## 3 costliest mistakes', '## Category scores', '## Death review']) {
     assert.ok(text.includes(heading), heading);
   }
 });
 
 test('a busy best model offers the weaker models, unless they are busy or used up too', () => {
   const state = new GeminiState(null);
-  const prefs = {};
+  const prefs = { reportsBestModelOnly: true };
   const center = new AnalysisCenter({ db: new Database(null), keys: { read: () => 'k' }, state, settings: { get: () => ({ profile: {}, prefs }) } });
   const now = new Date();
   assert.equal(center.bestBusyUntil(now), null);
@@ -516,9 +518,9 @@ test('a busy best model offers the weaker models, unless they are busy or used u
   prefs.reportsBestModelOnly = true;
   // Hydrogen busy doesn't count against the weaker models.
   assert.ok(center.weakerModelFree(now));
-  state.markBusy('gemini-3.8-flash', now);
+  state.markBusy('gemini-3.5-flash-lite', now);
   assert.ok(center.weakerModelFree(now));
-  state.markDailyLimit('gemini-3.5-flash-lite', now);
+  state.markDailyLimit('gemini-3.1-flash-lite', now);
   assert.ok(!center.weakerModelFree(now));
   assert.equal(center.status().weakerFree, false);
 });
@@ -652,4 +654,61 @@ test('videos Gemini can\'t take are named before uploading, and failed uploads s
   } finally {
     fs.rmSync(file, { force: true });
   }
+});
+
+// ---------- Ported from the Mac app on 2 Dec 2026: rubric v1.6, Flash-Lite reports, requests refused as busy ----------
+
+test('requests refused as busy count against the day\'s free limit', async () => {
+  const state = new GeminiState(null);
+  state.recordSuccess('gemini-4-hydrogen', { input: 10, output: 5 });
+  for (let i = 0; i < 4; i += 1) state.recordUnanswered('gemini-4-hydrogen');
+  assert.equal(state.requestsToday('gemini-4-hydrogen'), 5);
+  const center = new AnalysisCenter({ db: new Database(null), keys: { read: () => 'k' }, state, settings: { get: () => ({ profile: {}, prefs: {} }) } });
+  assert.equal(center.requestsLeft(), 15);
+  // Flash-Lite writes reports unless Hydrogen is chosen in Settings.
+  assert.equal(center.bestOnly, false);
+  for (let i = 0; i < 20; i += 1) state.recordUnanswered('gemini-3.8-flash');
+  const calls = [];
+  const router = new ModelRouter({ models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'], state, sleep: async () => {} });
+  const answer = await router.run(async (m) => { calls.push(m); return m; });
+  assert.equal(answer.model, 'gemini-3.5-flash-lite');
+  assert.deepEqual(calls, ['gemini-3.5-flash-lite']);
+});
+
+test('the trend lines use Hydrogen once it wrote 3 whole reports, before that the model that wrote the most', async () => {
+  const { averageModel } = await import('../src/shared/progress.js');
+  const list = (models) => models.map((model) => ({ model }));
+  assert.equal(averageModel(list(['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'])), 'gemini-3.5-flash-lite');
+  assert.equal(averageModel(list(['gemini-3.5-flash-lite', 'gemini-4-hydrogen'])), 'gemini-4-hydrogen');
+  assert.equal(averageModel(list([...Array(5).fill('gemini-3.5-flash-lite'), ...Array(3).fill('gemini-4-hydrogen')])), 'gemini-4-hydrogen');
+  assert.equal(averageModel(list([null, null])), null);
+  const match = (id, modelID, overall) => ({ id, playedAt: `2026-11-2${id}T19:00:00Z`, role: 'damage', heroKeys: ['sierra'],
+    runs: [{ status: 'completed', modelID, overallScore: overall, scores: [], findings: [], deaths: [], startedAt: `2026-11-2${id}T19:00:00Z` }] });
+  const marked = summaries([match(1, 'gemini-3.5-flash-lite', 4), match(2, 'gemini-3.5-flash-lite', 5), match(3, 'gemini-4-hydrogen, gemini-3.5-flash-lite', 6)]);
+  assert.deepEqual(marked.map((s) => s.best), [true, true, false]);
+});
+
+test('rubric v1.6: lobby level follows the rank, strengths sit one band above, 3 costliest mistakes per category', async () => {
+  const { lobbyLine, strengthMinimum, trimFindings } = await import('../src/shared/rubric.js');
+  assert.equal(scoreBand(7.5), 'Emerald–Master');
+  assert.equal(strengthMinimum({ tier: 'silver', division: 5 }), 5);
+  assert.equal(strengthMinimum({ tier: 'gold', division: 3 }), 7);
+  assert.equal(strengthMinimum({ tier: 'champion', division: 1 }), 9);
+  assert.equal(strengthMinimum(null), 5);
+  assert.match(lobbyLine({ tier: 'silver', division: 5 }), /Silver 5 lobbies, band 3–4 \(Bronze–Silver\)\. A strength is play at the 5–6 anchor.*keep working in Gold lobbies/);
+  assert.match(lobbyLine({ tier: 'diamond', division: 2 }), /band 7–8 \(Emerald–Master\)\. A strength is play at the 9–10 anchor.*Master lobbies/);
+  const facts = matchFacts({ role: 'damage', rank: { tier: 'platinum', division: 1 }, heroKeys: ['sierra'], result: 'win', duration: 600, hasAudio: true });
+  assert.match(facts, /- Lobby level: Platinum 1 lobbies/);
+  assert.match(RUBRIC_TEXT, /^# Rating Rubric v1\.6/);
+  const f = (category, impact, confidence, kind = 'mistake') => ({ category, impact, confidence, kind });
+  const findings = [f('aim', 2, 'high'), f('aim', 5, 'low'), f('aim', 4, 'medium'), f('aim', 4, 'high'), f('aim', 3, 'high', 'strength'), f('positioning', 1, 'low')];
+  assert.deepEqual(trimFindings(findings), [findings[1], findings[2], findings[3], findings[4], findings[5]]);
+  // The weekly report's strengths move up with the rank of the week's matches.
+  const week = [{ playedAt: '2026-11-24T19:00:00Z', rank: { tier: 'gold', division: 4 }, overall: 6, scores: { aim: 6 }, topMistakes: [], deathCauses: [], result: 'win' },
+    { playedAt: '2026-11-25T19:00:00Z', rank: { tier: 'silver', division: 1 }, overall: 6, scores: { aim: 6 }, topMistakes: [], deathCauses: [], result: 'win' }];
+  assert.equal(weeklyDigest(week, new Date('2026-11-26T12:00:00Z')).doingRight, 'Nothing reached the 7–8 anchor this week.');
+  assert.match(weeklyDigest(week.map((s) => ({ ...s, rank: { tier: 'silver', division: 1 } })), new Date('2026-11-26T12:00:00Z')).doingRight, /^Aim averaged 6\.0/);
+  // Matches, not mistakes: the same category twice among a match's 3 costliest counts once.
+  const twice = week.map((s) => ({ ...s, topMistakes: ['positioning', 'positioning'] }));
+  assert.match(weeklyDigest(twice, new Date('2026-11-26T12:00:00Z')).doingWrong, /Positioning was one of the 3 costliest mistakes in 2 of 2 matches\./);
 });

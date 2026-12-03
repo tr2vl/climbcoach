@@ -1,13 +1,13 @@
 // The system prompts. Every analyzer prompt embeds the rubric verbatim, honesty rules included.
-// (Port of PromptBuilder p10; Windows adds the match range of a recording that wasn't cut.)
+// (Port of PromptBuilder p11; Windows adds the match range of a recording that wasn't cut.)
 import { heroName, modeName, rankText, roleName } from '../../shared/catalog.js';
-import { categoryName, formatTimestamp } from '../../shared/rubric.js';
+import { categoryName, formatTimestamp, lobbyLine, MISTAKES_PER_CATEGORY } from '../../shared/rubric.js';
 import { RUBRIC_TEXT } from '../../shared/rubric-text.js';
 import { checklistFor, CHECKLIST_VERSION } from '../../shared/checklists.js';
 import { SPECIALISTS } from './specialists.js';
 import { deathID, findingID, isEmptyPlan } from './verification.js';
 
-export const PROMPT_VERSION = 'p10w';
+export const PROMPT_VERSION = 'p11w';
 export const RECHECK_TAG = 'recheck';
 
 const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
@@ -56,7 +56,7 @@ How to answer:
 1. Follow the rubric below exactly, including its evidence rules and honesty rules.
 2. Set assessable to false and score to 0 whenever the rubric's "Not assessable when" applies or you have fewer than 2 independent timestamps for a category.
 3. Every finding is one moment: absolute timestamp, what is visible or audible then (evidence), impact 1–5 (1 minor, 3 cost a duel or tempo, 5 lost the fight or the objective), and for mistakes one concrete fix that follows the rubric's fix rule: when it applies and what to do instead (a position, a timing or a target), never just "use cover".
-4. Report the most important findings, about 3–8 per category. Also report strengths: moments where the play matches the category's 5–6 anchor or higher (honesty rule 6), whatever the category's score. Only real moments with visible evidence. No padding.
+4. Report only mistakes with a visible cost (a death, a lost duel or fight, a large share of health lost, a wasted cooldown or ultimate, lost objective time): at most ${MISTAKES_PER_CATEGORY} per category, the costliest, fewer is fine (honesty rule 7). Being seen, or a peek that dealt damage and got back to cover, is not a mistake. Also report strengths: moments where the play matches the strength anchor of the lobby level above or higher (honesty rule 6), whatever the category's score. Only real moments with visible evidence. No padding.
 5. ${voiceRule(context)} Critique the play, never the person. English only.
 
 --- RUBRIC ---
@@ -117,6 +117,7 @@ export function matchFacts(context) {
       ? '- Reference recording: a better player\'s match from their first-person view, which the app\'s user studies. It is not the user\'s match. Score it with exactly the same rubric and anchors: a higher rank earns no extra points.'
       : `- The video is the player's own first-person view${name ? `. In-game name: "${name}".` : '.'}`,
     `- Role: ${roleName(context.role)}, rank ${context.rank ? rankText(context.rank) : 'unranked'}. Heroes: ${heroNames(context)}.`,
+    lobbyLine(context.rank),
     `- Map: ${context.mapName ?? 'unknown'}${context.mode ? ` (${modeName(context.mode)})` : ''}.`,
     `- Result: ${context.result && context.result !== 'unknown' ? context.result.charAt(0).toUpperCase() + context.result.slice(1) : 'unknown'}. Video length: ${formatTimestamp(context.videoDuration ?? context.duration)}.`,
   ];

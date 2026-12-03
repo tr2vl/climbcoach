@@ -1,5 +1,6 @@
 // The eleven scored categories of the rubric (objective play since v1.5; older reports don't have it), weights, confidence, the overall score, honesty rules and
 // video timestamps (port of RubricCategory, ScoreAggregator, ScoreBand, HonestyRules, MatchTimestamp).
+import { capitalize, RANK_TIERS, rankText } from './catalog.js';
 
 export const CATEGORIES = ['aim', 'movement', 'positioning', 'engagement', 'targetPriority', 'cooldowns', 'ultEconomy', 'gameSense', 'deathQuality', 'heroMechanics', 'objectivePlay'];
 
@@ -47,8 +48,63 @@ export function scoreBand(score) {
   if (value < 3) return 'Below typical Bronze';
   if (value < 5) return 'Bronze–Silver';
   if (value < 7) return 'Gold–Platinum';
-  if (value < 9) return 'Diamond–Master';
+  if (value < 9) return 'Emerald–Master';
   return 'Grandmaster–Champion';
+}
+
+// ---------- Lobby level (port of LobbyLevel and FindingBudget) ----------
+// Everything rank-relative (what counts as a strength, which lobbies a fix must work in) follows the rank saved with
+// each match, so the coach's expectations move up as the player climbs, for every player.
+
+/** The lowest score of the band a tier's play matches (RUBRIC.md, "Scale"); an unranked player counts as Bronze–Silver. */
+export function lobbyBand(rank) {
+  switch (rank?.tier) {
+    case 'gold': case 'platinum': return 5;
+    case 'emerald': case 'diamond': case 'master': return 7;
+    case 'grandmaster': case 'champion': return 9;
+    default: return 3;
+  }
+}
+
+/** The lowest score that counts as a strength: one band above the player's own (9 at the top). */
+export const strengthMinimum = (rank) => Math.min(lobbyBand(rank) + 2, 9);
+
+/** The tier the player is climbing into; null at Champion or without a rank. */
+export function nextTier(rank) {
+  if (!rank) return null;
+  const index = RANK_TIERS.indexOf(rank.tier);
+  return index >= 0 && index + 1 < RANK_TIERS.length ? RANK_TIERS[index + 1] : null;
+}
+
+export const bandText = (low) => `${low}–${low + 1}`;
+
+/** The match-facts line every analyzer gets. */
+export function lobbyLine(rank) {
+  const band = lobbyBand(rank);
+  const strength = `A strength is play at the ${bandText(strengthMinimum(rank))} anchor or higher (honesty rule 6).`;
+  if (!rank) {
+    return `- Lobby level: unranked, judged like Bronze–Silver lobbies (band ${bandText(band)}). ${strength} `
+      + 'Fixes must work with the teammates of low-rank lobbies and keep working as the player climbs.';
+  }
+  const next = nextTier(rank);
+  const lobbies = next ? `${capitalize(rank.tier)} lobbies and keep working in ${capitalize(next)} lobbies, which the player is climbing into` : `${capitalize(rank.tier)} lobbies`;
+  return `- Lobby level: ${rankText(rank)} lobbies, band ${bandText(band)} (${scoreBand(band)}). ${strength} `
+    + `Fixes must work in ${lobbies}, with the teammates these lobbies have.`;
+}
+
+/** Honesty rule 7: a specialist's mistakes are kept to the few that cost the most. */
+export const MISTAKES_PER_CATEGORY = 3;
+
+/** Keeps the costliest mistakes per category (impact, then confidence, then the earlier one); all strengths stay. */
+export function trimFindings(findings, perCategory = MISTAKES_PER_CATEGORY) {
+  const kept = new Set();
+  const mistakes = findings.map((f, i) => [f, i]).filter(([f]) => f.kind === 'mistake');
+  for (const category of new Set(mistakes.map(([f]) => f.category))) {
+    mistakes.filter(([f]) => f.category === category)
+      .sort(([a, i], [b, j]) => (b.impact - a.impact) || (confidenceRank(b.confidence) - confidenceRank(a.confidence)) || (i - j))
+      .slice(0, perCategory).forEach(([, i]) => kept.add(i));
+  }
+  return findings.filter((f, i) => f.kind !== 'mistake' || kept.has(i));
 }
 
 /** Rule 6: moments of the same good habit a category needs before its strengths are shown. */
